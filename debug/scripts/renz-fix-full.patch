@@ -1,0 +1,774 @@
+diff --git a/arch/arm64/configs/raphael_defconfig b/arch/arm64/configs/raphael_defconfig
+index 1e412812f..ec37c175c 100644
+--- a/arch/arm64/configs/raphael_defconfig
++++ b/arch/arm64/configs/raphael_defconfig
+@@ -1739,8 +1739,10 @@ CONFIG_PREVENT_FIRMWARE_BUILD=y
+ CONFIG_FW_LOADER=y
+ CONFIG_FW_LOADER_PAGED_BUF=y
+ CONFIG_FW_LOADER_SYSFS=y
+-CONFIG_EXTRA_FIRMWARE="goodix_gt9886_cfg_f11.bin goodix_gt9886_fw_f11.bin"
+-CONFIG_EXTRA_FIRMWARE_DIR="firmware/raphael"
++# The Goodix blobs are present in the vendor firmware partition; do not
++# embed them here because the source tree does not carry the binaries.
++# CONFIG_EXTRA_FIRMWARE is not set
++# CONFIG_EXTRA_FIRMWARE_DIR is not set
+ CONFIG_FW_LOADER_USER_HELPER=y
+ # CONFIG_FW_LOADER_USER_HELPER_FALLBACK is not set
+ # CONFIG_FW_LOADER_COMPRESS is not set
+@@ -4542,7 +4544,7 @@ CONFIG_SND_SOC_QCOM=y
+ # CONFIG_SND_SOC_STORM is not set
+ # CONFIG_SND_SOC_APQ8016_SBC is not set
+ # CONFIG_SND_SOC_SC7180 is not set
+-CONFIG_RAPHAEL_AUDIO_TECHPACK=y
++# CONFIG_RAPHAEL_AUDIO_TECHPACK is not set
+ # CONFIG_SND_SOC_SOF_TOPLEVEL is not set
+ 
+ #
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+index 1da16bc79..342d8b55c 100644
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -907,6 +907,53 @@ int qcom_scm_restore_sec_cfg(u32 device_id, u32 spare)
+ }
+ EXPORT_SYMBOL_GPL(qcom_scm_restore_sec_cfg);
+ 
++#define QCOM_SCM_CP_APERTURE_CONTEXT_MASK	GENMASK(7, 0)
++
++bool qcom_scm_set_gpu_smmu_aperture_is_available(void)
++{
++	return __qcom_scm_is_call_available(__scm->dev, QCOM_SCM_SVC_MP,
++					    QCOM_SCM_MP_CP_SMMU_APERTURE_ID);
++}
++EXPORT_SYMBOL_GPL(qcom_scm_set_gpu_smmu_aperture_is_available);
++
++int qcom_scm_set_gpu_smmu_aperture(unsigned int context_bank)
++{
++	struct qcom_scm_desc desc = {
++		.svc = QCOM_SCM_SVC_MP,
++		.cmd = QCOM_SCM_MP_CP_SMMU_APERTURE_ID,
++		.arginfo = QCOM_SCM_ARGS(4),
++		.args[0] = 0xffff0000 |
++			   FIELD_PREP(QCOM_SCM_CP_APERTURE_CONTEXT_MASK,
++				      context_bank),
++		.args[1] = 0xffffffff,
++		.args[2] = 0xffffffff,
++		.args[3] = 0xffffffff,
++		.owner = ARM_SMCCC_OWNER_SIP,
++	};
++
++	return qcom_scm_call(__scm->dev, &desc, NULL);
++}
++EXPORT_SYMBOL_GPL(qcom_scm_set_gpu_smmu_aperture);
++
++int qcom_scm_kgsl_set_smmu_lpac_aperture(unsigned int context_bank)
++{
++	struct qcom_scm_desc desc = {
++		.svc = QCOM_SCM_SVC_MP,
++		.cmd = QCOM_SCM_MP_CP_SMMU_APERTURE_ID,
++		.arginfo = QCOM_SCM_ARGS(4),
++		.args[0] = 0xffff0000 |
++			   ((QCOM_SCM_CP_LPAC_APERTURE_REG & 0xff) << 8) |
++			   (context_bank & 0xff),
++		.args[1] = 0xffffffff,
++		.args[2] = 0xffffffff,
++		.args[3] = 0xffffffff,
++		.owner = ARM_SMCCC_OWNER_SIP,
++	};
++
++	return qcom_scm_call(__scm->dev, &desc, NULL);
++}
++EXPORT_SYMBOL_GPL(qcom_scm_kgsl_set_smmu_lpac_aperture);
++
+ int qcom_scm_iommu_secure_ptbl_size(u32 spare, size_t *size)
+ {
+ 	struct qcom_scm_desc desc = {
+diff --git a/drivers/firmware/qcom/qcom_scm.h b/drivers/firmware/qcom/qcom_scm.h
+index 685b8f59e..81418cd6e 100644
+--- a/drivers/firmware/qcom/qcom_scm.h
++++ b/drivers/firmware/qcom/qcom_scm.h
+@@ -116,6 +116,9 @@ struct qcom_tzmem_pool *qcom_scm_get_tzmem_pool(void);
+ #define QCOM_SCM_MP_IOMMU_SET_CP_POOL_SIZE	0x05
+ #define QCOM_SCM_MP_VIDEO_VAR			0x08
+ #define QCOM_SCM_MP_ASSIGN			0x16
++#define QCOM_SCM_MP_CP_SMMU_APERTURE_ID		0x1b
++#define QCOM_SCM_CP_APERTURE_REG		0x0
++#define QCOM_SCM_CP_LPAC_APERTURE_REG		0x1
+ #define QCOM_SCM_MP_SHM_BRIDGE_ENABLE		0x1c
+ #define QCOM_SCM_MP_SHM_BRIDGE_DELETE		0x1d
+ #define QCOM_SCM_MP_SHM_BRIDGE_CREATE		0x1e
+diff --git a/drivers/gpu/msm-kgsl/Kbuild b/drivers/gpu/msm-kgsl/Kbuild
+index 4dc8529f7..7323f60f6 100644
+--- a/drivers/gpu/msm-kgsl/Kbuild
++++ b/drivers/gpu/msm-kgsl/Kbuild
+@@ -84,7 +84,8 @@ ifeq ($(CONFIG_ARCH_SM6150), y)
+ 	subdir-ccflags-y += $(LE_EXTRA_CFLAGS)
+ endif
+ 
+-subdir-ccflags-y += -Wno-macro-redefined -Wno-error=macro-redefined
++subdir-ccflags-y += $(call cc-option,-Wno-macro-redefined) \
++		    $(call cc-option,-Wno-builtin-macro-redefined)
+ ccflags-y += -Wno-error -Wno-missing-prototypes -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable -I$(KGSL_PATH) -I$(KGSL_PATH)/include/linux -I$(KGSL_PATH)/include -I$(KGSL_PATH)/downstream_dependencies -I$(srctree)/drivers/devfreq
+ 
+ obj-$(CONFIG_QCOM_KGSL) += msm_kgsl.o
+diff --git a/drivers/gpu/msm-kgsl/kgsl.c b/drivers/gpu/msm-kgsl/kgsl.c
+index c5c45d681..ae10167bf 100644
+--- a/drivers/gpu/msm-kgsl/kgsl.c
++++ b/drivers/gpu/msm-kgsl/kgsl.c
+@@ -3448,15 +3448,11 @@ static int kgsl_setup_dma_buf(struct kgsl_device *device,
+ 		goto out;
+ 	}
+ 
+-#ifndef CONFIG_QCOM_KGSL_UPSTREAM
+ 	/*
+-	 * If dma buffer is marked IO coherent, skip sync at attach,
+-	 * which involves flushing the buffer on CPU.
+-	 * HW manages coherency for IO coherent buffers.
++	 * 6.12 removed dma_map_attrs from struct dma_buf_attachment. The
++	 * exporter now owns the mapping attributes, so there is no per-attach
++	 * flag to set here.
+ 	 */
+-	if (entry->memdesc.flags & KGSL_MEMFLAGS_IOCOHERENT)
+-		attach->dma_map_attrs |= DMA_ATTR_SKIP_CPU_SYNC;
+-#endif
+ 
+ 	metadata->dmabuf = dmabuf;
+ 	metadata->attach = attach;
+diff --git a/drivers/gpu/msm-kgsl/kgsl_bus.c b/drivers/gpu/msm-kgsl/kgsl_bus.c
+index 3cd95d95b..4efff5a03 100644
+--- a/drivers/gpu/msm-kgsl/kgsl_bus.c
++++ b/drivers/gpu/msm-kgsl/kgsl_bus.c
+@@ -107,10 +107,12 @@ void kgsl_icc_set_tag(struct kgsl_pwrctrl *pwr, int buslevel)
+ #else
+ void kgsl_icc_set_tag(struct kgsl_pwrctrl *pwr, int buslevel)
+ {
+-	if (buslevel == pwr->pwrlevels[0].bus_max)
+-		icc_set_tag(pwr->icc_path, QCOM_ICC_TAG_ALWAYS | QCOM_ICC_TAG_PERF_MODE);
+-	else
+-		icc_set_tag(pwr->icc_path, QCOM_ICC_TAG_ALWAYS);
++	/*
++	 * 6.12 has no QCOM_ICC_TAG_PERF_MODE. The downstream KGSL driver used
++	 * it to mark the maximum bus level; keep the normal tag here until the
++	 * interconnect provider exposes an equivalent bucket.
++	 */
++	icc_set_tag(pwr->icc_path, QCOM_ICC_TAG_ALWAYS);
+ }
+ #endif
+ 
+diff --git a/drivers/gpu/msm-kgsl/kgsl_util.h b/drivers/gpu/msm-kgsl/kgsl_util.h
+index e7c52fccb..a20592428 100644
+--- a/drivers/gpu/msm-kgsl/kgsl_util.h
++++ b/drivers/gpu/msm-kgsl/kgsl_util.h
+@@ -268,18 +268,6 @@ static inline void kgsl_qcom_va_md_unregister(struct kgsl_device *device)
+ }
+ #endif
+ 
+-#ifdef CONFIG_QCOM_KGSL_UPSTREAM
+-static inline int qcom_scm_pas_shutdown_retry(u32 peripheral)
+-{
+-	return -EINVAL;
+-}
+-
+-static inline int qcom_scm_kgsl_set_smmu_lpac_aperture(
+-                               unsigned int num_context_bank)
+-{
+-       return -EINVAL;
+-}
+-
+ /**
+  * kgsl_get_ddrtype - Type of ddr on the current device
+  *
+@@ -292,6 +280,18 @@ static inline void qcom_clk_dump(struct clk *clk, struct regulator *regulator,
+ {
+ }
+ 
++#ifdef CONFIG_QCOM_KGSL_UPSTREAM
++static inline int qcom_scm_pas_shutdown_retry(u32 peripheral)
++{
++	return -EINVAL;
++}
++
++static inline int qcom_scm_kgsl_set_smmu_lpac_aperture(
++                               unsigned int num_context_bank)
++{
++       return -EINVAL;
++}
++
+ #endif
+ 
+ #if IS_ENABLED(CONFIG_QCOM_PAS)
+diff --git a/drivers/gpu/msm-kgsl/msm_adreno_devfreq.h b/drivers/gpu/msm-kgsl/msm_adreno_devfreq.h
+index 974e5a25f..7f2f1e640 100644
+--- a/drivers/gpu/msm-kgsl/msm_adreno_devfreq.h
++++ b/drivers/gpu/msm-kgsl/msm_adreno_devfreq.h
+@@ -108,7 +108,7 @@ static inline int32_t qtee_shmbridge_allocate_shm(size_t size, struct qtee_shm *
+ static inline void qtee_shmbridge_free_shm(struct qtee_shm *shm) { }
+ #endif
+ 
+-#if IS_ENABLED(CONFIG_QCOM_KGSL_UPSTREAM) && !IS_ENABLED(CONFIG_QCOM_SCM_ADDON)
++#if !IS_ENABLED(CONFIG_QCOM_SCM_ADDON)
+ static inline int qcom_scm_io_reset(void)
+ {
+ 	return -EINVAL;
+diff --git a/drivers/soc/qcom/raphael/Kconfig b/drivers/soc/qcom/raphael/Kconfig
+index 1d1a53a6d..22d2fca6b 100644
+--- a/drivers/soc/qcom/raphael/Kconfig
++++ b/drivers/soc/qcom/raphael/Kconfig
+@@ -24,10 +24,13 @@ config REGULATOR_RAPHAEL_PD
+ config RAPHAEL_AUDIO_TECHPACK
+ 	bool "Raphael Audio Techpack support"
+ 	depends on MACH_XIAOMI_RAPHAEL
+-	default y
++	default n
+ 	help
+ 	  Enables Qualcomm Audio Techpack integration including TFA98xx smart amp and WCD934x codec.
+ 
++	  The current TFA98xx source is a decompiled stub and does not build.
++	  Leave this disabled until a real driver is ported.
++
+ config RAPHAEL_DSP_BOOT
+ 	bool "Raphael Audio/Wearable DSP boot control"
+ 	depends on MACH_XIAOMI_RAPHAEL
+diff --git a/drivers/uapi/app_profile.h b/drivers/uapi/app_profile.h
+new file mode 100644
+index 000000000..bf3f6446d
+--- /dev/null
++++ b/drivers/uapi/app_profile.h
+@@ -0,0 +1,67 @@
++#ifndef __KSU_UAPI_APP_PROFILE_H
++#define __KSU_UAPI_APP_PROFILE_H
++
++#include <linux/types.h>
++
++#define KSU_APP_PROFILE_VER 4
++#define KSU_MAX_PACKAGE_NAME 256
++/* NGROUPS_MAX for Linux is 65535 generally, but we only supports 32 groups. */
++#define KSU_MAX_GROUPS 32
++#define KSU_SELINUX_DOMAIN 64
++
++#define FLAG_KSU_NO_NEW_PRIVS (1ULL << 0)
++
++struct root_profile {
++    __s32 uid;
++    __s32 gid;
++
++    __u32 groups_count;
++    __s32 groups[KSU_MAX_GROUPS];
++
++    /* kernel_cap_t is u32[2] for capabilities v3 */
++    struct {
++        __u64 effective;
++        __u64 permitted;
++        __u64 inheritable;
++    } capabilities;
++
++    char selinux_domain[KSU_SELINUX_DOMAIN];
++
++    __s32 namespaces;
++
++    __u64 flags;
++};
++
++struct non_root_profile {
++    bool umount_modules;
++};
++
++struct app_profile {
++    /*
++     * It may be utilized for backward compatibility, although we have never
++     * explicitly made any promises regarding this.
++     */
++    __u32 version;
++
++    /* this is usually the package of the app, but can be other value for special apps */
++    char key[KSU_MAX_PACKAGE_NAME];
++    __s32 curr_uid;
++    bool allow_su;
++
++    union {
++        struct {
++            bool use_default;
++            char template_name[KSU_MAX_PACKAGE_NAME];
++
++            struct root_profile profile;
++        } rp_config;
++
++        struct {
++            bool use_default;
++
++            struct non_root_profile profile;
++        } nrp_config;
++    };
++};
++
++#endif
+diff --git a/drivers/uapi/feature.h b/drivers/uapi/feature.h
+new file mode 100644
+index 000000000..94977322c
+--- /dev/null
++++ b/drivers/uapi/feature.h
+@@ -0,0 +1,19 @@
++#ifndef __KSU_UAPI_FEATURE_H
++#define __KSU_UAPI_FEATURE_H
++
++enum ksu_feature_id {
++    KSU_FEATURE_SU_COMPAT = 0,
++    KSU_FEATURE_KERNEL_UMOUNT = 1,
++    KSU_FEATURE_SULOG = 2,
++    KSU_FEATURE_ADB_ROOT = 3,
++    KSU_FEATURE_SELINUX_HIDE = 4,
++    // 5 was webview_zygote_umount (v3.3.0), keep it unused so stale configs don't apply
++    KSU_FEATURE_SHELL_SU_ADB_ONLY = 6,
++
++    // custom extensions
++    KSU_FEATURE_AVC_SPOOF = 10003,
++
++    KSU_FEATURE_MAX
++};
++
++#endif
+diff --git a/drivers/uapi/ksu.h b/drivers/uapi/ksu.h
+new file mode 100644
+index 000000000..501a5df65
+--- /dev/null
++++ b/drivers/uapi/ksu.h
+@@ -0,0 +1,10 @@
++#ifndef __KSU_UAPI_KSU_H
++#define __KSU_UAPI_KSU_H
++
++#include "uapi/supercall.h"
++#include "uapi/app_profile.h"
++#include "uapi/feature.h"
++#include "uapi/selinux.h"
++#include "uapi/sulog.h"
++
++#endif // __KSU_UAPI_KSU_H
+\ No newline at end of file
+diff --git a/drivers/uapi/selinux.h b/drivers/uapi/selinux.h
+new file mode 100644
+index 000000000..16044fb03
+--- /dev/null
++++ b/drivers/uapi/selinux.h
+@@ -0,0 +1,31 @@
++#ifndef __KSU_UAPI_SELINUX_H
++#define __KSU_UAPI_SELINUX_H
++
++#include <linux/types.h>
++
++#define KSU_SEPOLICY_CMD_NORMAL_PERM 1
++#define KSU_SEPOLICY_CMD_XPERM 2
++#define KSU_SEPOLICY_CMD_TYPE_STATE 3
++#define KSU_SEPOLICY_CMD_TYPE 4
++#define KSU_SEPOLICY_CMD_TYPE_ATTR 5
++#define KSU_SEPOLICY_CMD_ATTR 6
++#define KSU_SEPOLICY_CMD_TYPE_TRANSITION 7
++#define KSU_SEPOLICY_CMD_TYPE_CHANGE 8
++#define KSU_SEPOLICY_CMD_GENFSCON 9
++
++#define KSU_SEPOLICY_SUBCMD_NORMAL_PERM_ALLOW 1
++#define KSU_SEPOLICY_SUBCMD_NORMAL_PERM_DENY 2
++#define KSU_SEPOLICY_SUBCMD_NORMAL_PERM_AUDITALLOW 3
++#define KSU_SEPOLICY_SUBCMD_NORMAL_PERM_DONTAUDIT 4
++
++#define KSU_SEPOLICY_SUBCMD_XPERM_ALLOW 1
++#define KSU_SEPOLICY_SUBCMD_XPERM_AUDITALLOW 2
++#define KSU_SEPOLICY_SUBCMD_XPERM_DONTAUDIT 3
++
++#define KSU_SEPOLICY_SUBCMD_TYPE_STATE_PERMISSIVE 1
++#define KSU_SEPOLICY_SUBCMD_TYPE_STATE_ENFORCE 2
++
++#define KSU_SEPOLICY_SUBCMD_TYPE_CHANGE_CHANGE 1
++#define KSU_SEPOLICY_SUBCMD_TYPE_CHANGE_MEMBER 2
++
++#endif
+diff --git a/drivers/uapi/sulog.h b/drivers/uapi/sulog.h
+new file mode 100644
+index 000000000..00931dd62
+--- /dev/null
++++ b/drivers/uapi/sulog.h
+@@ -0,0 +1,32 @@
++#ifndef __KSU_UAPI_SULOG_H
++#define __KSU_UAPI_SULOG_H
++
++#include <linux/sched.h>
++#include <linux/types.h>
++
++#define KSU_SULOG_EVENT_VERSION 1
++#ifndef TASK_COMM_LEN
++#define TASK_COMM_LEN 16
++#endif
++
++enum ksu_sulog_event_type {
++    KSU_SULOG_EVENT_ROOT_EXECVE = 1,
++    KSU_SULOG_EVENT_SUCOMPAT = 2,
++    KSU_SULOG_EVENT_IOCTL_GRANT_ROOT = 3,
++};
++
++struct ksu_sulog_event {
++    __u16 version;
++    __u16 event_type;
++    __s32 retval;
++    __u32 pid;
++    __u32 tgid;
++    __u32 ppid;
++    __u32 uid;
++    __u32 euid;
++    char comm[TASK_COMM_LEN];
++    __u32 filename_len;
++    __u32 argv_len;
++} __packed;
++
++#endif
+diff --git a/drivers/uapi/supercall.h b/drivers/uapi/supercall.h
+new file mode 100644
+index 000000000..b2064554c
+--- /dev/null
++++ b/drivers/uapi/supercall.h
+@@ -0,0 +1,227 @@
++#ifndef __KSU_UAPI_SUPERCALL_H
++#define __KSU_UAPI_SUPERCALL_H
++
++#include <linux/ioctl.h>
++#include <linux/types.h>
++
++#include "uapi/app_profile.h"
++
++// 2: allowlist v4 root profile flags
++// 3: scoped su-session driver fd
++// 4: add KSU_GET_INFO_FLAG_BUNDLED
++// 5: add EVENT_SERVICES with a start/skip result
++// 6: add KSU_IOCTL_LOOKUP_SYMBOLS and KSU_GET_INFO_FLAG_PREINIT; modules.rc and preinit may live under /metadata/vold/ksu
++#define KERNEL_SU_UAPI_VERSION 6
++
++/* Magic numbers for reboot hook to install fd */
++#define KSU_INSTALL_MAGIC1 0xDEADBEEF
++#define KSU_INSTALL_MAGIC2 0xCAFEBABE
++
++// Toolkit extensions
++#define CHANGE_MANAGER_UID 10006
++#define KSU_UMOUNT_GETSIZE 107
++#define KSU_UMOUNT_GETLIST 108
++#define GET_SULOG_DUMP_V2 10010
++#define CHANGE_KSUVER 10011
++#define CHANGE_SPOOF_UNAME 10012
++
++struct ksu_become_daemon_cmd {
++    __u8 token[65]; /* Input: daemon token (null-terminated) */
++};
++
++#define EVENT_POST_FS_DATA 1
++#define EVENT_BOOT_COMPLETED 2
++#define EVENT_MODULE_MOUNTED 3
++#define EVENT_SERVICES 4
++
++#define KSU_GET_INFO_FLAG_LKM (1U << 0)
++#define KSU_GET_INFO_FLAG_MANAGER (1U << 1)
++#define KSU_GET_INFO_FLAG_LATE_LOAD (1U << 2)
++#define KSU_GET_INFO_FLAG_PR_BUILD (1U << 3)
++#define KSU_GET_INFO_FLAG_BUNDLED (1U << 4)
++/* The preinit runner will run module preinit actions on boot */
++#define KSU_GET_INFO_FLAG_PREINIT (1U << 5)
++
++struct ksu_get_info_cmd {
++    __u32 version; /* Output: KERNEL_SU_VERSION */
++    __u32 flags; /* Output: KSU_GET_INFO_FLAG_* bits */
++    __u32 features; /* Output: max feature ID supported */
++    __u32 uapi_version; /* Output: KERNEL_SU_UAPI_VERSION */
++};
++
++struct ksu_get_info_legacy_cmd {
++    __u32 version; /* Output: KERNEL_SU_VERSION */
++    __u32 flags; /* Output: KSU_GET_INFO_FLAG_* bits */
++    __u32 features; /* Output: max feature ID supported */
++};
++
++struct ksu_report_event_cmd {
++    __u32 event; /* Input: EVENT_POST_FS_DATA, EVENT_BOOT_COMPLETED, etc. */
++};
++
++struct ksu_set_sepolicy_cmd {
++    __u64 data_len; /* Input: bytes of serialized command payload */
++    __aligned_u64 data; /* Input: pointer to serialized payload */
++};
++
++struct ksu_sepolicy_cmd_hdr {
++    __u32 cmd; /* Input: command type, CMD_* */
++    __u32 subcmd; /* Input: command subtype */
++};
++/*
++ * After each ksu_sepolicy_cmd_hdr, command arguments are encoded sequentially as:
++ * [u32 len][len bytes][\0], where len excludes the trailing '\0'.
++ * len == 0 represents ALL.
++ * Argument count is derived from cmd:
++ * KSU_SEPOLICY_CMD_NORMAL_PERM=4, KSU_SEPOLICY_CMD_XPERM=5,
++ * KSU_SEPOLICY_CMD_TYPE_STATE=1, KSU_SEPOLICY_CMD_TYPE=2,
++ * KSU_SEPOLICY_CMD_TYPE_ATTR=2, KSU_SEPOLICY_CMD_ATTR=1,
++ * KSU_SEPOLICY_CMD_TYPE_TRANSITION=5, KSU_SEPOLICY_CMD_TYPE_CHANGE=4,
++ * KSU_SEPOLICY_CMD_GENFSCON=3.
++ */
++
++struct ksu_check_safemode_cmd {
++    __u8 in_safe_mode; /* Output: true if in safe mode, false otherwise */
++};
++
++/* deprecated */
++struct ksu_get_allow_list_cmd {
++    __u32 uids[128]; /* Output: array of allowed/denied UIDs */
++    __u32 count; /* Output: number of UIDs in array */
++    __u8 allow; /* Input: true for allow list, false for deny list */
++};
++
++struct ksu_new_get_allow_list_cmd {
++    __u16 count; /* Input / Output: number of UIDs in array */
++    __u16 total_count; /* Output: total number of UIDs in requested list */
++    __u32 uids[0]; /* Output: array of allowed/denied UIDs */
++};
++
++struct ksu_uid_granted_root_cmd {
++    __u32 uid; /* Input: target UID to check */
++    __u8 granted; /* Output: true if granted, false otherwise */
++};
++
++struct ksu_uid_should_umount_cmd {
++    __u32 uid; /* Input: target UID to check */
++    __u8 should_umount; /* Output: true if should umount, false otherwise */
++};
++
++struct ksu_get_manager_appid_cmd {
++    __u32 appid; /* Output: manager app id */
++};
++
++struct ksu_get_app_profile_cmd {
++    struct app_profile profile; /* Input/Output: app profile structure */
++};
++
++struct ksu_set_app_profile_cmd {
++    struct app_profile profile; /* Input: app profile structure */
++};
++
++struct ksu_get_feature_cmd {
++    __u32 feature_id; /* Input: feature ID (enum ksu_feature_id) */
++    __u64 value; /* Output: feature value/state */
++    __u8 supported; /* Output: KSU_FEATURE_FLAG_* bits, 0 if feature is not supported */
++};
++
++#define KSU_FEATURE_FLAG_SUPPORTED (1 << 0)
++/* Value is forced by boot config (force_feature param), SET_FEATURE is refused */
++#define KSU_FEATURE_FLAG_FORCED (1 << 1)
++
++struct ksu_set_feature_cmd {
++    __u32 feature_id; /* Input: feature ID (enum ksu_feature_id) */
++    __u64 value; /* Input: feature value/state to set */
++};
++
++struct ksu_get_wrapper_fd_cmd {
++    __u32 fd; /* Input: userspace fd */
++    __u32 flags; /* Input: flags of userspace fd */
++};
++
++struct ksu_manage_mark_cmd {
++    __u32 operation; /* Input: KSU_MARK_* */
++    __s32 pid; /* Input: target pid (0 for all processes) */
++    __u32 result; /* Output: for get operation - mark status or reg_count */
++};
++
++struct ksu_get_hook_mode_cmd {
++    char mode[16];
++};
++
++struct ksu_get_version_tag_cmd {
++    char tag[32];
++};
++
++#define KSU_MARK_GET 1
++#define KSU_MARK_MARK 2
++#define KSU_MARK_UNMARK 3
++#define KSU_MARK_REFRESH 4
++
++struct ksu_nuke_ext4_sysfs_cmd {
++    __aligned_u64 arg; /* Input: mnt pointer */
++};
++
++struct ksu_add_try_umount_cmd {
++    __aligned_u64 arg; /* char ptr, this is the mountpoint */
++    __u32 flags; /* this is the flag we use for it */
++    __u8 mode; /* denotes what to do with it 0:wipe_list 1:add_to_list 2:delete_entry */
++};
++
++struct ksu_get_sulog_fd_cmd {
++    __u32 flags; /* Input: reserved for future use, must be 0 */
++};
++
++/*
++ * Batch kernel image symbol lookup. Returns the number of symbols found; the
++ * address of a symbol that does not exist in the running kernel is set to 0.
++ * Matches like ksuinit's /proc/kallsyms walk: a kernel symbol name is cut at
++ * its first '$', else at ".llvm.", and the first match in kallsyms order wins.
++ * Module symbols are never returned.
++ */
++struct ksu_lookup_symbols_cmd {
++    __aligned_u64 names; /* Input: user pointer to `count` user pointers to null-terminated names */
++    __aligned_u64 addrs; /* Output: user pointer to `count` __u64 symbol addresses */
++    __u32 count; /* Input: number of symbols, at most KSU_LOOKUP_SYMBOLS_MAX */
++    __u32 flags; /* Input: reserved for future use, must be 0 */
++};
++
++#define KSU_LOOKUP_SYMBOLS_MAX 1024
++
++#define KSU_UMOUNT_WIPE 0 /* ignore everything and wipe list */
++#define KSU_UMOUNT_ADD 1 /* add entry (path + flags) */
++#define KSU_UMOUNT_DEL 2 /* delete entry, strcmp */
++
++/* IOCTL command definitions */
++#define KSU_IOCTL_GRANT_ROOT _IOC(_IOC_NONE, 'K', 1, 0)
++#define KSU_IOCTL_GET_INFO _IOR('K', 2, struct ksu_get_info_cmd)
++/* deprecated */
++#define KSU_IOCTL_GET_INFO_LEGACY _IOC(_IOC_READ, 'K', 2, 0)
++#define KSU_IOCTL_REPORT_EVENT _IOC(_IOC_WRITE, 'K', 3, 0)
++#define KSU_IOCTL_SET_SEPOLICY _IOC(_IOC_READ | _IOC_WRITE, 'K', 4, 0)
++#define KSU_IOCTL_CHECK_SAFEMODE _IOC(_IOC_READ, 'K', 5, 0)
++/* deprecated */
++#define KSU_IOCTL_GET_ALLOW_LIST _IOC(_IOC_READ | _IOC_WRITE, 'K', 6, 0)
++/* deprecated */
++#define KSU_IOCTL_GET_DENY_LIST _IOC(_IOC_READ | _IOC_WRITE, 'K', 7, 0)
++#define KSU_IOCTL_NEW_GET_ALLOW_LIST _IOWR('K', 6, struct ksu_new_get_allow_list_cmd)
++#define KSU_IOCTL_NEW_GET_DENY_LIST _IOWR('K', 7, struct ksu_new_get_allow_list_cmd)
++#define KSU_IOCTL_UID_GRANTED_ROOT _IOC(_IOC_READ | _IOC_WRITE, 'K', 8, 0)
++#define KSU_IOCTL_UID_SHOULD_UMOUNT _IOC(_IOC_READ | _IOC_WRITE, 'K', 9, 0)
++#define KSU_IOCTL_GET_MANAGER_APPID _IOC(_IOC_READ, 'K', 10, 0)
++#define KSU_IOCTL_GET_APP_PROFILE _IOC(_IOC_READ | _IOC_WRITE, 'K', 11, 0)
++#define KSU_IOCTL_SET_APP_PROFILE _IOC(_IOC_WRITE, 'K', 12, 0)
++#define KSU_IOCTL_GET_FEATURE _IOC(_IOC_READ | _IOC_WRITE, 'K', 13, 0)
++#define KSU_IOCTL_SET_FEATURE _IOC(_IOC_WRITE, 'K', 14, 0)
++#define KSU_IOCTL_GET_WRAPPER_FD _IOC(_IOC_WRITE, 'K', 15, 0)
++#define KSU_IOCTL_MANAGE_MARK _IOC(_IOC_READ | _IOC_WRITE, 'K', 16, 0)
++#define KSU_IOCTL_NUKE_EXT4_SYSFS _IOC(_IOC_WRITE, 'K', 17, 0)
++#define KSU_IOCTL_ADD_TRY_UMOUNT _IOC(_IOC_WRITE, 'K', 18, 0)
++#define KSU_IOCTL_SET_INIT_PGRP _IO('K', 19)
++#define KSU_IOCTL_GET_SULOG_FD _IOW('K', 20, struct ksu_get_sulog_fd_cmd)
++#define KSU_IOCTL_DISABLE_ESCAPE_TO_ROOT _IO('K', 21)
++#define KSU_IOCTL_LOOKUP_SYMBOLS _IOW('K', 22, struct ksu_lookup_symbols_cmd)
++#define KSU_IOCTL_GET_HOOK_MODE _IOC(_IOC_READ, 'K', 98, 0)
++#define KSU_IOCTL_GET_VERSION_TAG _IOC(_IOC_READ, 'K', 99, 0)
++
++#endif
+diff --git a/fs/Makefile b/fs/Makefile
+index 7554c6821..2a822634b 100644
+--- a/fs/Makefile
++++ b/fs/Makefile
+@@ -131,4 +131,5 @@ obj-$(CONFIG_VBOXSF_FS)		+= vboxsf/
+ obj-$(CONFIG_ZONEFS_FS)		+= zonefs/
+ obj-$(CONFIG_BPF_LSM)		+= bpf_fs_kfuncs.o
+ 
+-obj-$(CONFIG_KSU_SUSFS)		+= susfs.o
++# The old in-tree fs/susfs.c hooks are incompatible with the KernelSU-Next
++# SUSFS LKM in drivers/kernelsu/susfs. That module is built separately.
+diff --git a/fs/susfs.c b/fs/susfs.c
+index f84b8a447..68287c8f6 100644
+--- a/fs/susfs.c
++++ b/fs/susfs.c
+@@ -26,6 +26,7 @@
+ #include <linux/rcupdate.h>
+ #include <linux/string.h>
+ #include <linux/hash.h>
++#include <linux/vmalloc.h>
+ #include <linux/susfs.h>
+ #include "fuse/fuse_i.h"
+ #include "mount.h"
+diff --git a/include/linux/firmware/qcom/qcom_scm.h b/include/linux/firmware/qcom/qcom_scm.h
+index 9f1497639..885497cac 100644
+--- a/include/linux/firmware/qcom/qcom_scm.h
++++ b/include/linux/firmware/qcom/qcom_scm.h
+@@ -85,6 +85,9 @@ int qcom_scm_io_writel(phys_addr_t addr, unsigned int val);
+ 
+ bool qcom_scm_restore_sec_cfg_available(void);
+ int qcom_scm_restore_sec_cfg(u32 device_id, u32 spare);
++bool qcom_scm_set_gpu_smmu_aperture_is_available(void);
++int qcom_scm_set_gpu_smmu_aperture(unsigned int context_bank);
++int qcom_scm_kgsl_set_smmu_lpac_aperture(unsigned int context_bank);
+ int qcom_scm_iommu_secure_ptbl_size(u32 spare, size_t *size);
+ int qcom_scm_iommu_secure_ptbl_init(u64 addr, u32 size, u32 spare);
+ int qcom_scm_iommu_set_cp_pool_size(u32 spare, u32 size);
+diff --git a/include/linux/susfs.h b/include/linux/susfs.h
+index a58550de9..c74d7d50c 100644
+--- a/include/linux/susfs.h
++++ b/include/linux/susfs.h
+@@ -196,12 +196,19 @@ struct st_susfs_version {
+ /***********************/
+ /* FORWARD DECLARATION */
+ /***********************/
++/* Internal cross-file helpers */
++int susfs_add_sus_type(const char *secctx, u32 type_value);
++bool susfs_is_sus_type_rcu(u32 type_value);
++int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);
++void susfs_spoof_avd_allowed_rcu(u32 s_type, u32 t_type, u32 c_type, u32 *avd_allowed);
++
+ /* sus_path */
+ #ifdef CONFIG_KSU_SUSFS_SUS_PATH
+ void susfs_add_sus_path(void __user **user_info);
+ void susfs_add_sus_path_loop(void __user **user_info);
+ void susfs_set_sus_path_uid_filter(void __user **user_info);
+ void susfs_parse_sus_path_app_strings(void);
++bool susfs_is_inode_sus_path(struct inode *inode);
+ #endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH
+ 
+ /* sus_mount */
+@@ -213,6 +220,21 @@ void susfs_set_hide_sus_mnts_for_non_su_procs(void __user **user_info);
+ #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+ void susfs_add_sus_kstat(void __user **user_info);
+ void susfs_update_sus_kstat(void __user **user_info);
++bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
++void susfs_sus_kstat_spoof_generic_fillattr(struct inode *inode,
++					    struct kstat *stat,
++					    u32 result_mask);
++void susfs_sus_kstat_spoof_show_map_vma(struct inode *inode,
++					dev_t *out_dev,
++					unsigned long *out_ino);
++int susfs_sus_kstat_spoof_vfs_statfs(struct inode *inode,
++				     struct kstatfs *buf,
++				     bool *is_fuse);
++void susfs_sus_kstat_spoof_inotify_fdinfo(unsigned long *out_target_ino,
++					 dev_t *out_target_dev);
++void susfs_sus_kstat_spoof_proc_fd_seq_show(int *out_target_mnt_id,
++					    unsigned long *out_target_ino,
++					    dev_t target_dev);
+ #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+ 
+ /* spoof_uname */
+@@ -229,11 +251,23 @@ void susfs_enable_log(void __user **user_info);
+ /* spoof_cmdline_or_bootconfig */
+ #ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+ void susfs_set_cmdline_or_bootconfig(void __user **user_info);
++void susfs_spoof_cmdline_or_bootconfig(struct seq_file *m);
+ #endif // #ifdef CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+ 
+ /* open_redirect */
+ #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+ void susfs_add_open_redirect(void __user **user_info);
++struct filename *susfs_open_redirect_spoof_do_sys_openat(struct inode *inode);
++int susfs_open_redirect_spoof_vfs_readlink(struct inode *inode,
++					   char __user *buffer,
++					   int buflen);
++int susfs_open_redirect_spoof_do_proc_readlink(struct inode *inode,
++					       char *tmp_buf,
++					       int buflen);
++int susfs_open_redirect_spoof_show_map_vma_srcu(struct inode *inode,
++						unsigned long *out_ino,
++						dev_t *out_dev,
++						char **out_spoofed_name);
+ #endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+ 
+ /* sus_map */
+diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
+index 880969bef..9cb80f6f8 100644
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -808,7 +808,8 @@ obj-$(CONFIG_SND_SOC_WSA881X)	+= snd-soc-wsa881x.o
+ obj-$(CONFIG_SND_SOC_WSA883X)	+= snd-soc-wsa883x.o
+ obj-$(CONFIG_SND_SOC_WSA884X)	+= snd-soc-wsa884x.o
+ obj-$(CONFIG_SND_SOC_ZL38060)	+= snd-soc-zl38060.o
+-obj-$(CONFIG_RAPHAEL_AUDIO_TECHPACK) += snd-soc-tfa98xx.o
++# snd-soc-tfa98xx.c is a decompiled stub and is not buildable.
++# Keep the config off until a real TFA98xx driver is ported.
+ 
+ # Amp
+ obj-$(CONFIG_SND_SOC_MAX9877)	+= snd-soc-max9877.o
