@@ -23,6 +23,24 @@
 #include "msm_kms.h"
 
 /*
+ * The Raphael port uses the Qualcomm KGSL driver for the Adreno GPU.
+ * Build the mainline DRM driver as display-only and stub out its GPU
+ * component so it neither conflicts with KGSL nor duplicates symbols.
+ */
+struct msm_gpu *adreno_load_gpu(struct drm_device *dev)
+{
+	return NULL;
+}
+
+void __init adreno_register(void)
+{
+}
+
+void __exit adreno_unregister(void)
+{
+}
+
+/*
  * MSM driver version:
  * - 1.0.0 - initial interface
  * - 1.1.0 - adds madvise, and support for submits with > 4 cmd buffers
@@ -1023,7 +1041,6 @@ static const struct of_device_id msm_gpu_match[] = {
 	{ .compatible = "qcom,adreno" },
 	{ .compatible = "qcom,adreno-3xx" },
 	{ .compatible = "amd,imageon" },
-	{ .compatible = "qcom,kgsl-3d0" },
 	{ },
 };
 

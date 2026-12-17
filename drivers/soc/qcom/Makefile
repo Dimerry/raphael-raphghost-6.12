@@ -38,6 +38,7 @@ obj-$(CONFIG_QCOM_KRYO_L2_ACCESSORS) +=	kryo-l2-accessors.o
 obj-$(CONFIG_QCOM_ICC_BWMON)	+= icc-bwmon.o
 qcom_ice-objs			+= ice.o
 obj-$(CONFIG_QCOM_INLINE_CRYPTO_ENGINE)	+= qcom_ice.o
+obj-$(CONFIG_MSM_DRM_NOTIFY)		+= msm_drm_notify.o
 obj-$(CONFIG_QCOM_PBS) +=	qcom-pbs.o
 
 obj-y += raphael/
