@@ -2,6 +2,14 @@
 
 Updated: 2026-12-17 (WIP, continuing on another machine)
 
+## Where to continue
+
+- GitHub fork: https://github.com/Dimerry/raphael-raphghost-6.12
+- Branch: `port-6.12` (base `e300d8ece` + WIP port commits)
+- WIP release: https://github.com/Dimerry/raphael-raphghost-6.12/releases/tag/wip-2026-12-17
+  (assets: `raphael-6.12-port.zip`, `Image.gz-dtb`,
+  `boot-zundamon-6.12.96.img` recovery backup)
+
 This branch (`port-6.12`) contains the work-in-progress port of the Zundamon 5.4
 vendor drivers into the public 6.12 RaphGhost tree, targeting Redmi K20 Pro
 (`raphael`, SM8150), HyperOS 4 (`OS4.0.0.16.XPCCNXM`), A-only boot, KernelSU.
