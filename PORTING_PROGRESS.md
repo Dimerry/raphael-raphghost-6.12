@@ -8,7 +8,8 @@ Updated: 2026-12-17 (WIP, continuing on another machine)
 - Branch: `port-6.12` (base `e300d8ece` + WIP port commits)
 - WIP release: https://github.com/Dimerry/raphael-raphghost-6.12/releases/tag/wip-2026-12-17
   (assets: `raphael-6.12-port.zip`, `Image.gz-dtb`,
-  `boot-zundamon-6.12.96.img` recovery backup)
+  `boot-zundamon-6.12.96.img` recovery backup, plus latest screen-debug kernel
+  `Image-screen-debug`, `Image-screen-debug.gz`, `raphael-screen.dtb`)
 
 This branch (`port-6.12`) contains the work-in-progress port of the Zundamon 5.4
 vendor drivers into the public 6.12 RaphGhost tree, targeting Redmi K20 Pro
@@ -26,16 +27,24 @@ vendor drivers into the public 6.12 RaphGhost tree, targeting Redmi K20 Pro
   (config/ARM64 errata/KGSL/base tree), display mainline DRM, or boot image
   repack. Device was recovered to the working Zundamon 6.12.96 boot image after
   each test.
-- Latest debug experiment (build in progress at time of push): disable
-  `CONFIG_DRM_MSM`, enable `VT`/`VT_CONSOLE`/`FRAMEBUFFER_CONSOLE`/`FONT_8x16`
-  and `DRM_SIMPLEDRM`, enable `ARM64_ERRATUM_1286807` + `ARM64_ERRATUM_2441007`,
-  build a simple-framebuffer console kernel (DTB `raphael-screen.dtb`, only
-  `framebuffer@9c000000` enabled) and boot with boot-image cmdline
-  `console=tty0 initcall_debug` to see panic/hang output on the physical screen.
+- Latest debug experiment: **build completed 2026-12-17 17:17 (`MAKE_EXIT=0`)**.
+  Disabled `CONFIG_DRM_MSM`, enabled `VT`/`VT_CONSOLE`/`FRAMEBUFFER_CONSOLE`/`FONT_8x16`
+  and `DRM_SIMPLEDRM`, enabled `ARM64_ERRATUM_1286807` + `ARM64_ERRATUM_2441007`,
+  built a simple-framebuffer console kernel (DTB `raphael-screen.dtb`, only
+  `framebuffer@9c000000` enabled) to boot with boot-image cmdline
+  `console=tty0 initcall_debug` and see panic/hang output on the physical screen.
+  Build artifacts (also uploaded to the WIP release as `Image-screen-debug`,
+  `Image-screen-debug.gz`, `raphael-screen.dtb`):
+  - `out/arch/arm64/boot/Image` — 33859592 B,
+    SHA256 `91dba055d977497c4eb56dee2c255d55151dcd88e72ccfb96b23dbcb0eb28979`
+  - `out/arch/arm64/boot/Image.gz` — 13341469 B,
+    SHA256 `cd3865c5c9b8e4266c538c7365b0f78cfd971cc62b3ce3d7f43c5cf925779c17`
+  - `raphael-screen.dtb` — 348598 B,
+    SHA256 `923d2d3860efc06fbb2889236f5f800ba67dfdfe5adad5b191a15e3d27de7b23`
   Note: `olddefconfig` still selected `CONFIG_CMDLINE_FROM_BOOTLOADER=y`, so the
-  built-in `CONFIG_CMDLINE` was not applied; the console args were added by
+  built-in `CONFIG_CMDLINE` was not applied; the console args must be added by
   editing the boot image header (`magiskboot unpack -h`, edit `cmdline=`, repack),
-  as done for `hdrtest.img`.
+  e.g. `hdrtest.img`. This screen-debug kernel has NOT been flashed/tested yet.
 
 ## What was ported / changed
 
