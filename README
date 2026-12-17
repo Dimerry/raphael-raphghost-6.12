@@ -1,3 +1,20 @@
+Raphael 6.12 port WIP (Redmi K20 Pro / SM8150)
+=============================================
+
+This fork works on porting the Zundamon 5.4 vendor drivers (charger/USB PD,
+Goodix GT9886 touch, mainline EA8076 display) into the public 6.12 RaphGhost
+tree for Redmi K20 Pro (`raphael`). Work in progress is on branch `port-6.12`.
+
+- Full status, build/test/recovery steps and next steps:
+  [PORTING_PROGRESS.md](PORTING_PROGRESS.md)
+- Latest WIP release (AnyKernel3 zip, `Image.gz-dtb`, screen-debug kernel,
+  Zundamon recovery boot image):
+  https://github.com/Dimerry/raphael-raphghost-6.12/releases/tag/wip-2026-12-17
+
+Current state: kernel builds (`6.12.96-RaphGhost-KSUN...`), but the ported
+kernel has **not booted successfully on device yet**; the device is recovered
+on Zundamon 6.12.96 while we debug early boot with a screen-console kernel.
+
 Linux kernel
 ============
 
