@@ -279,18 +279,24 @@ u64 cpu_logical_map(unsigned int cpu)
 	return __cpu_logical_map[cpu];
 }
 
+extern void bootcrumb(unsigned int v);
+
 void __init __no_sanitize_address setup_arch(char **cmdline_p)
 {
+	bootcrumb(0x2011);
 	setup_initial_init_mm(_text, _etext, _edata, _end);
 
 	*cmdline_p = boot_command_line;
 
 	kaslr_init();
 
+	bootcrumb(0x2012);
 	early_fixmap_init();
 	early_ioremap_init();
 
+	bootcrumb(0x2013);
 	setup_machine_fdt(__fdt_pointer);
+	bootcrumb(0x2014);
 
 	/*
 	 * Initialise the static keys early as they may be enabled by the
@@ -312,7 +318,9 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	 * IRQ and FIQ will be unmasked after the root irqchip has been
 	 * detected and initialized.
 	 */
+	bootcrumb(0x2015);
 	local_daif_restore(DAIF_PROCCTX_NOIRQ);
+	bootcrumb(0x2016);
 
 	/*
 	 * TTBR0 is only used for the identity mapping at this stage. Make it
@@ -331,8 +339,10 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
 	}
 
 	arm64_memblock_init();
+	bootcrumb(0x2017);
 
 	paging_init();
+	bootcrumb(0x2018);
 
 	acpi_table_upgrade();
 

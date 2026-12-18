@@ -1,0 +1,7 @@
+3106c1e1f783210962a8dd58256f602f2dd22d0ed014dfc9bb68f3d3609e57ff  /root/raphael-6.12/crumb35/Image-crumb35
+8289b0713a65933cd9006c640ea6578721b0fc227b9338feb1769bbb6dbc5df8  /root/raphael-6.12/crumb35/Image-crumb35.gz
+24d74d1f925dbe948d0b5f1036d213dd09914b004ea2f99a446244d24324901e  /root/raphael-6.12/crumb35/crumb35-nowide.img
+b6e9a849901ff870fe37891da0c1dc0abea8872a31d5052d60cd4aa848c848ee  /root/raphael-6.12/crumb35/crumb35-screen.img
+77769ea3daac3319013417c77a66f38ea853392f079121fd66dc124e711521ac  /root/raphael-6.12/crumb35/crumb35-stock.img
+7cd5202858a3f5b1bd0f04e4ab21ac84c4b536b685239d5f757ccf12aa478b46  /root/raphael-6.12/crumb35/raphael-nowide.dtb
+96504d4490994d8dc100efa100212f1c15e4dacf6177618968f6b39f62f52fd7  /root/raphael-6.12/crumb35-boot-images.zip

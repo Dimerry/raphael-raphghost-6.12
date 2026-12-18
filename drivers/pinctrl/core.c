@@ -1261,11 +1261,22 @@ static void pinctrl_link_add(struct pinctrl_dev *pctldev,
  * @p: the pinctrl handle for the device that requests configuration
  * @state: the state handle to select/activate/program
  */
+extern void bc_stage(const char *s);
+
+static bool bc_pinctrl_wide(struct pinctrl *p)
+{
+	return p && p->dev && dev_name(p->dev) &&
+	       !strcmp(dev_name(p->dev), "regulator-wide-actuator-regulator");
+}
+
 static int pinctrl_commit_state(struct pinctrl *p, struct pinctrl_state *state)
 {
 	struct pinctrl_setting *setting, *setting2;
 	struct pinctrl_state *old_state = READ_ONCE(p->state);
 	int ret;
+
+	if (bc_pinctrl_wide(p))
+		bc_stage("pcs:0-enter");
 
 	if (old_state) {
 		/*
@@ -1284,7 +1295,11 @@ static int pinctrl_commit_state(struct pinctrl *p, struct pinctrl_state *state)
 	p->state = NULL;
 
 	/* Apply all the settings for the new state - pinmux first */
+	if (bc_pinctrl_wide(p))
+		bc_stage("pcs:1-pre-loop");
 	list_for_each_entry(setting, &state->settings, node) {
+		if (bc_pinctrl_wide(p))
+			bc_stage("pcs:2-setting");
 		switch (setting->type) {
 		case PIN_MAP_TYPE_MUX_GROUP:
 			ret = pinmux_enable_setting(setting);
@@ -1331,6 +1346,8 @@ static int pinctrl_commit_state(struct pinctrl *p, struct pinctrl_state *state)
 	}
 
 	p->state = state;
+	if (bc_pinctrl_wide(p))
+		bc_stage("pcs:3-done");
 
 	return 0;
 

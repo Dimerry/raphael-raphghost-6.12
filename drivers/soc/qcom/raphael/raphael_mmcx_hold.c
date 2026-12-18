@@ -103,7 +103,8 @@ static struct platform_driver raphael_mmcx_hold_driver = {
 
 static int __init raphael_mmcx_hold_init(void)
 {
-	return platform_driver_register(&raphael_mmcx_hold_driver);
+	/* crumb29: disable mmcx_hold */
+	return 0;
 }
 subsys_initcall(raphael_mmcx_hold_init);
 

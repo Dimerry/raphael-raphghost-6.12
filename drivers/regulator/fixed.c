@@ -29,6 +29,17 @@
 #include <linux/regulator/of_regulator.h>
 #include <linux/regulator/machine.h>
 #include <linux/clk.h>
+#include <linux/string.h>
+
+extern void bc_stage(const char *s);
+
+static bool bc_fixed_wide(struct device *dev)
+{
+	return dev_name(dev) &&
+	       !strcmp(dev_name(dev), "regulator-wide-actuator-regulator");
+}
+
+#define BCFW_STAGE(tag) do { if (bc_fixed_wide(dev)) bc_stage(tag); } while (0)
 
 /* Default time in millisecond to wait for emergency shutdown */
 #define FV_DEF_EMERG_SHUTDWN_TMO	10
@@ -229,14 +240,18 @@ static int reg_fixed_voltage_probe(struct platform_device *pdev)
 	enum gpiod_flags gflags;
 	int ret;
 
+	BCFW_STAGE("fxw:0-enter");
 	drvdata = devm_kzalloc(&pdev->dev, sizeof(struct fixed_voltage_data),
 			       GFP_KERNEL);
 	if (!drvdata)
 		return -ENOMEM;
+	BCFW_STAGE("fxw:1-kzalloc-ok");
 
 	if (pdev->dev.of_node) {
+		BCFW_STAGE("fxw:2-pre-config");
 		config = of_get_fixed_voltage_config(&pdev->dev,
 						     &drvdata->desc);
+		BCFW_STAGE("fxw:3-post-config");
 		if (IS_ERR(config))
 			return PTR_ERR(config);
 	} else {
@@ -245,6 +260,7 @@ static int reg_fixed_voltage_probe(struct platform_device *pdev)
 
 	if (!config)
 		return -ENOMEM;
+	BCFW_STAGE("fxw:3b-config-ok");
 
 	drvdata->desc.name = devm_kstrdup(&pdev->dev,
 					  config->supply_name,
@@ -255,6 +271,7 @@ static int reg_fixed_voltage_probe(struct platform_device *pdev)
 	}
 	drvdata->desc.type = REGULATOR_VOLTAGE;
 	drvdata->desc.owner = THIS_MODULE;
+	BCFW_STAGE("fxw:4-desc-ok");
 
 	if (drvtype && drvtype->has_enable_clock) {
 		drvdata->desc.ops = &fixed_voltage_clkenabled_ops;
@@ -318,32 +335,45 @@ static int reg_fixed_voltage_probe(struct platform_device *pdev)
 	 * Do not use devm* here: the regulator core takes over the
 	 * lifecycle management of the GPIO descriptor.
 	 */
+	BCFW_STAGE("fxw:5-pre-gpio");
 	cfg.ena_gpiod = gpiod_get_optional(&pdev->dev, NULL, gflags);
-	if (IS_ERR(cfg.ena_gpiod))
+	if (IS_ERR(cfg.ena_gpiod)) {
+		BCFW_STAGE("fxw:6-gpio-err");
 		return dev_err_probe(&pdev->dev, PTR_ERR(cfg.ena_gpiod),
 				     "can't get GPIO\n");
+	}
+	BCFW_STAGE("fxw:6-gpio-ok");
 
 	cfg.dev = &pdev->dev;
 	cfg.init_data = config->init_data;
 	cfg.driver_data = drvdata;
 	cfg.of_node = pdev->dev.of_node;
 
+	BCFW_STAGE("fxw:7-pre-register");
 	drvdata->dev = devm_regulator_register(&pdev->dev, &drvdata->desc,
 					       &cfg);
-	if (IS_ERR(drvdata->dev))
+	if (IS_ERR(drvdata->dev)) {
+		BCFW_STAGE("fxw:8-register-err");
 		return dev_err_probe(&pdev->dev, PTR_ERR(drvdata->dev),
 				     "Failed to register regulator: %ld\n",
 				     PTR_ERR(drvdata->dev));
+	}
+	BCFW_STAGE("fxw:8-register-ok");
 
 	platform_set_drvdata(pdev, drvdata);
 
 	dev_dbg(&pdev->dev, "%s supplying %duV\n", drvdata->desc.name,
 		drvdata->desc.fixed_uV);
 
+	BCFW_STAGE("fxw:9-pre-irq");
 	ret = reg_fixed_get_irqs(dev, drvdata);
-	if (ret)
+	if (ret) {
+		BCFW_STAGE("fxw:a-irq-err");
 		return ret;
+	}
+	BCFW_STAGE("fxw:a-irq-ok");
 
+	BCFW_STAGE("fxw:b-done");
 	return 0;
 }
 

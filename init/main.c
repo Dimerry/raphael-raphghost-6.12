@@ -18,6 +18,7 @@
 #include <linux/proc_fs.h>
 #include <linux/binfmts.h>
 #include <linux/kernel.h>
+#include <linux/kmsg_dump.h>
 #include <linux/syscalls.h>
 #include <linux/stackprotector.h>
 #include <linux/string.h>
@@ -83,6 +84,8 @@
 #include <linux/ptrace.h>
 #include <linux/pti.h>
 #include <linux/blkdev.h>
+#include <linux/fs.h>
+#include <linux/workqueue.h>
 #include <linux/sched/clock.h>
 #include <linux/sched/task.h>
 #include <linux/sched/task_stack.h>
@@ -710,11 +713,14 @@ static void __init setup_command_line(char *command_line)
 
 static __initdata DECLARE_COMPLETION(kthreadd_done);
 
+void bootcrumb(unsigned int v);
+
 static noinline void __ref __noreturn rest_init(void)
 {
 	struct task_struct *tsk;
 	int pid;
 
+	bootcrumb(0x200a);
 	rcu_scheduler_starting();
 	/*
 	 * We need to spawn init first so that it obtains pid 1, however
@@ -910,11 +916,280 @@ static void __init early_numa_node_init(void)
 #endif
 }
 
+u32 bootcrumbs_log[64];
+int bootcrumbs_cnt;
+
+#define BC_SCRATCH_PHYS 0xfc7ff000UL
+#define BC_PANIC_PHYS   0xfc7fe000UL
+static int bc_ram_ready;
+
+void bootcrumb(unsigned int v)
+{
+	int i = bootcrumbs_cnt;
+	int j;
+
+	if (i >= 0 && i < 63) {
+		bootcrumbs_log[i] = v;
+		bootcrumbs_cnt = i + 1;
+	}
+	if (v == 0x2018)
+		bc_ram_ready = 1;
+	if (bc_ram_ready) {
+		volatile u32 *base = (volatile u32 *)__va(BC_SCRATCH_PHYS);
+		base[0] = 0x35435242; /* "BCR1" */
+		base[2] = bootcrumbs_cnt;
+		for (j = 0; j < bootcrumbs_cnt && j < 63; j++)
+			base[4 + j] = bootcrumbs_log[j];
+		dsb(ishst); dcache_clean_poc((unsigned long)base, (unsigned long)base + 512); dsb(ish);
+	}
+}
+
+extern char _text[];
+
+static void bc_scratch_flush(volatile u32 *base)
+{
+	dsb(ishst); dcache_clean_poc((unsigned long)base, (unsigned long)base + 512); dsb(ish);
+}
+
+u32 bc_last_initcall_off;
+u32 bc_done_initcall_off;
+u32 bc_initcall_seq;
+u32 bc_initcall_ring[32];
+
+void bootcrumb_initcall(unsigned long fn)
+{
+	unsigned int off = (unsigned int)(fn - (unsigned long)_text);
+	bc_last_initcall_off = off;
+	bc_initcall_ring[bc_initcall_seq & 31] = off;
+	bc_initcall_seq++;
+	if (bc_ram_ready) {
+		volatile u32 *base = (volatile u32 *)__va(BC_SCRATCH_PHYS);
+		unsigned int idx = base[66];
+		base[64] = off;
+		base[68 + (idx & 31)] = off;
+		base[66] = idx + 1;
+		bc_scratch_flush(base);
+	}
+}
+
+void bootcrumb_initcall_done(unsigned long fn)
+{
+	unsigned int off = (unsigned int)(fn - (unsigned long)_text);
+	bc_done_initcall_off = off;
+	if (bc_ram_ready) {
+		volatile u32 *base = (volatile u32 *)__va(BC_SCRATCH_PHYS);
+		base[65] = off;
+		bc_scratch_flush(base);
+	}
+}
+
+/* persist breadcrumbs + panic text into unused 'cache' partition (256MB) */
+static dev_t bc_cache_dev;
+
+static dev_t bc_find_cache_dev(void)
+{
+	static const int majors[4] = { 259, 8, 7, 253 };
+	int mi, mn;
+
+	if (bc_cache_dev)
+		return bc_cache_dev;
+	for (mi = 0; mi < 4; mi++) {
+		int maxmin = (majors[mi] == 259) ? 1024 : 256;
+		for (mn = 0; mn < maxmin; mn++) {
+			dev_t dev = MKDEV(majors[mi], mn);
+			struct file *f = bdev_file_open_by_dev(dev, BLK_OPEN_READ, NULL, NULL);
+			if (IS_ERR(f))
+				continue;
+			if (bdev_nr_sectors(file_bdev(f)) == 524288ULL) {
+				bdev_fput(f);
+				bc_cache_dev = dev;
+				return dev;
+			}
+			bdev_fput(f);
+		}
+	}
+	return 0;
+}
+
+void bc_persist_write(void)
+{
+	char buf[512];
+	struct file *f;
+	dev_t dev;
+	int i;
+
+	memset(buf, 0, sizeof(buf));
+	memcpy(buf, "BCRD0003", 8);
+	memcpy(buf + 8, &bootcrumbs_cnt, 4);
+	for (i = 0; i < bootcrumbs_cnt && i < 100; i++)
+		memcpy(buf + 16 + i * 4, &bootcrumbs_log[i], 4);
+
+	dev = bc_find_cache_dev();
+	if (!dev)
+		return;
+	f = bdev_file_open_by_dev(dev, BLK_OPEN_WRITE, NULL, NULL);
+	if (!IS_ERR(f)) {
+		loff_t pos = 0;
+		kernel_write(f, buf, sizeof(buf), &pos);
+		bdev_fput(f);
+	}
+}
+EXPORT_SYMBOL_GPL(bc_persist_write);
+
+void bc_persist_panic(const char *msg)
+{
+	char buf[512];
+	struct file *f;
+	dev_t dev;
+	int n = 0;
+
+	bc_persist_write();
+	if (!msg)
+		return;
+	memset(buf, 0, sizeof(buf));
+	memcpy(buf, "PANIC!", 6);
+	n = strlen(msg);
+	if (n > (int)sizeof(buf) - 8)
+		n = sizeof(buf) - 8;
+	memcpy(buf + 8, msg, n);
+	if (bc_ram_ready) {
+		volatile char *pb = (volatile char *)__va(BC_PANIC_PHYS);
+		int k;
+		for (k = 0; k < 512; k++)
+			pb[k] = buf[k];
+		pb[512] = 'E'; pb[513] = 'N'; pb[514] = 'D';
+	}
+	dev = bc_find_cache_dev();
+	if (!dev)
+		return;
+	f = bdev_file_open_by_dev(dev, BLK_OPEN_WRITE, NULL, NULL);
+	if (!IS_ERR(f)) {
+		loff_t pos = 4096;
+		kernel_write(f, buf, sizeof(buf), &pos);
+		bdev_fput(f);
+	}
+}
+
+void bc_dump_mem_log(void)
+{
+}
+
+void bc_stage(const char *s)
+{
+	int i, j;
+
+	for (i = 0; i < 8; i++) {
+		u8 *p = (u8 *)__va(0xe3300000UL + (unsigned long)i * 0x1000UL);
+		u8 *q = p + 4032;
+
+		for (j = 0; j < 64; j++)
+			q[j] = 0;
+		for (j = 0; j < 63 && s[j]; j++)
+			q[j] = (u8)s[j];
+		dsb(ishst);
+		dcache_clean_poc((unsigned long)q, (unsigned long)q + 64);
+		dsb(ish);
+	}
+}
+
+void bc_dump_panic_log(void)
+{
+	static char dbuf[8192];
+	struct kmsg_dump_iter iter;
+	size_t len = 0;
+	int i;
+
+	memset(dbuf, 0, sizeof(dbuf));
+	kmsg_dump_rewind(&iter);
+	kmsg_dump_get_buffer(&iter, false, dbuf + 64, 4000, &len);
+	for (i = 0; i < 8; i++) {
+		u8 *p = (u8 *)__va(0xe3300000UL + (unsigned long)i * 0x1000UL);
+		u32 v = (u32)len;
+
+		memset(p, 0, 4096);
+		memcpy(p, "PANIC001", 8);
+		memcpy(p + 8, &v, 4);
+		memcpy(p + 64, dbuf + 64, len);
+		dsb(ishst);
+		dcache_clean_poc((unsigned long)p, (unsigned long)p + 4096);
+		dsb(ish);
+	}
+}
+
+static void bc_delayed_fn(struct work_struct *w);
+static DECLARE_DELAYED_WORK(bc_dwork, bc_delayed_fn);
+static int bc_dump_count;
+
+static void bc_dump_cache_log(void)
+{
+	dev_t dev;
+	struct file *f;
+	char *buf;
+	struct kmsg_dump_iter iter;
+	size_t len = 0;
+	loff_t pos = 0x1000000;
+	u32 v;
+
+	dev = bc_find_cache_dev();
+	if (!dev)
+		return;
+	f = bdev_file_open_by_dev(dev, BLK_OPEN_WRITE, NULL, NULL);
+	if (IS_ERR(f))
+		return;
+	buf = kmalloc(1024 + 65536, GFP_KERNEL);
+	if (buf) {
+		memset(buf, 0, 1024);
+		memcpy(buf, "BCKLOG01", 8);
+		v = 1; memcpy(buf + 8, &v, 4);
+		kmsg_dump_rewind(&iter);
+		kmsg_dump_get_buffer(&iter, true, buf + 1024, 65536, &len);
+		v = (u32)len; memcpy(buf + 12, &v, 4);
+		v = (u32)bootcrumbs_cnt; memcpy(buf + 16, &v, 4);
+		v = bc_last_initcall_off; memcpy(buf + 20, &v, 4);
+		v = bc_done_initcall_off; memcpy(buf + 24, &v, 4);
+		v = bc_initcall_seq; memcpy(buf + 28, &v, 4);
+		memcpy(buf + 32, bc_initcall_ring, sizeof(bc_initcall_ring));
+		memcpy(buf + 160, bootcrumbs_log, sizeof(bootcrumbs_log));
+		kernel_write(f, buf, 1024 + len, &pos);
+		kfree(buf);
+	}
+	bdev_fput(f);
+}
+
+static void bc_delayed_fn(struct work_struct *w)
+{
+	bc_dump_cache_log();
+	if (bc_dump_count++ < 100)
+		schedule_delayed_work(&bc_dwork, msecs_to_jiffies(200));
+}
+static int __init bc_late_init(void)
+{
+	bootcrumb(0x3007);
+	bc_dump_cache_log();
+	schedule_delayed_work(&bc_dwork, msecs_to_jiffies(100));
+	return 0;
+}
+late_initcall(bc_late_init);
+static int __init bc_dev_init(void) { bootcrumb(0x3006); return 0; }
+device_initcall(bc_dev_init);
+static int __init bc_fs_init(void) { bootcrumb(0x3005); return 0; }
+fs_initcall(bc_fs_init);
+static int __init bc_subsys_init(void) { bootcrumb(0x3004); return 0; }
+subsys_initcall(bc_subsys_init);
+static int __init bc_arch_init(void) { bootcrumb(0x3003); return 0; }
+arch_initcall(bc_arch_init);
+static int __init bc_postcore_init(void) { bootcrumb(0x3002); return 0; }
+postcore_initcall(bc_postcore_init);
+static int __init bc_core_init(void) { bootcrumb(0x3001); return 0; }
+core_initcall(bc_core_init);
+
 asmlinkage __visible __init __no_sanitize_address __noreturn __no_stack_protector
 void start_kernel(void)
 {
 	char *command_line;
 	char *after_dashes;
+
+	bootcrumb(0x2001);
 
 	set_task_stack_end_magic(&init_task);
 	smp_setup_processor_id();
@@ -933,12 +1208,15 @@ void start_kernel(void)
 	boot_cpu_init();
 	page_address_init();
 	pr_notice("%s", linux_banner);
+	bootcrumb(0x2002);
 	setup_arch(&command_line);
+	bootcrumb(0x2003);
 	/* Static keys and static calls are needed by LSMs */
 	jump_label_init();
 	static_call_init();
 	early_security_init();
 	setup_boot_config();
+	bootcrumb(0x2004);
 	setup_command_line(command_line);
 	setup_nr_cpu_ids();
 	setup_per_cpu_areas();
@@ -972,7 +1250,9 @@ void start_kernel(void)
 	vfs_caches_init_early();
 	sort_main_extable();
 	trap_init();
+	bootcrumb(0x2005);
 	mm_core_init();
+	bootcrumb(0x2006);
 	poking_init();
 	ftrace_init();
 
@@ -985,6 +1265,7 @@ void start_kernel(void)
 	 * time - but meanwhile we still have a functioning scheduler.
 	 */
 	sched_init();
+	bootcrumb(0x2007);
 
 	if (WARN(!irqs_disabled(),
 		 "Interrupts were enabled *very* early, fixing it\n"))
@@ -1004,6 +1285,7 @@ void start_kernel(void)
 	 * workqueue_init().
 	 */
 	workqueue_init_early();
+	schedule_delayed_work(&bc_dwork, msecs_to_jiffies(50));
 
 	rcu_init();
 
@@ -1040,6 +1322,7 @@ void start_kernel(void)
 
 	early_boot_irqs_disabled = false;
 	local_irq_enable();
+	bootcrumb(0x2008);
 
 	kmem_cache_init_late();
 
@@ -1049,6 +1332,7 @@ void start_kernel(void)
 	 * this. But we do want output early, in case something goes wrong.
 	 */
 	console_init();
+	bootcrumb(0x2009);
 	if (panic_later)
 		panic("Too many boot %s vars at `%s'", panic_later,
 		      panic_param);
@@ -1276,8 +1560,11 @@ int __init_or_module do_one_initcall(initcall_t fn)
 	if (initcall_blacklisted(fn))
 		return -EPERM;
 
+	bootcrumb_initcall((unsigned long)fn);
+	bc_dump_mem_log();
 	do_trace_initcall_start(fn);
 	ret = fn();
+	bootcrumb_initcall_done((unsigned long)fn);
 	do_trace_initcall_finish(fn, ret);
 
 	msgbuf[0] = 0;
@@ -1359,6 +1646,9 @@ static void __init do_initcalls(void)
 	}
 
 	kfree(command_line);
+	bc_dump_mem_log();
+	bootcrumb(0x3008);
+	bc_stage("init:3008-do-initcalls-done");
 }
 
 /*
@@ -1374,7 +1664,10 @@ static void __init do_basic_setup(void)
 	driver_init();
 	init_irq_proc();
 	do_ctors();
+	bootcrumb(0x5020);
 	do_initcalls();
+	bc_stage("init:5021-after-initcalls");
+	bootcrumb(0x5021);
 }
 
 static void __init do_pre_smp_initcalls(void)
@@ -1390,6 +1683,9 @@ static int run_init_process(const char *init_filename)
 {
 	const char *const *p;
 
+	bc_dump_mem_log();
+	bc_stage("init:5032-in-run-init");
+	bootcrumb(0x5032);
 	argv_init[0] = init_filename;
 	pr_info("Run %s as init process\n", init_filename);
 	pr_debug("  with arguments:\n");
@@ -1476,10 +1772,16 @@ static int __ref kernel_init(void *unused)
 	 * Wait until kthreadd is all set-up.
 	 */
 	wait_for_completion(&kthreadd_done);
+	bootcrumb(0x5001);
 
 	kernel_init_freeable();
-	/* need to finish all async __init code before freeing the memory */
+	bc_dump_mem_log();
+	bc_stage("init:5002-after-kernel-init-freeable");
+	bootcrumb(0x5002);
 	async_synchronize_full();
+	bc_dump_mem_log();
+	bc_stage("init:5003-after-async-sync");
+	bootcrumb(0x5003);
 
 	system_state = SYSTEM_FREEING_INITMEM;
 	kprobe_free_init_mem();
@@ -1488,6 +1790,8 @@ static int __ref kernel_init(void *unused)
 	exit_boot_config();
 	free_initmem();
 	mark_readonly();
+	bc_stage("init:5004-after-free-initmem");
+	bootcrumb(0x5004);
 
 	/*
 	 * Kernel mappings are now finalized - update the userspace page-table
@@ -1501,11 +1805,17 @@ static int __ref kernel_init(void *unused)
 	rcu_end_inkernel_boot();
 
 	do_sysctl_args();
+	bc_stage("init:5005-after-sysctl-args");
+	bootcrumb(0x5005);
 
 	if (ramdisk_execute_command) {
+		bc_stage("init:5031-before-run-init");
+		bootcrumb(0x5031);
 		ret = run_init_process(ramdisk_execute_command);
 		if (!ret)
 			return 0;
+		bc_stage("init:5034-run-init-failed");
+		bootcrumb(0x5034);
 		pr_err("Failed to execute %s (error %d)\n",
 		       ramdisk_execute_command, ret);
 	}
@@ -1562,6 +1872,7 @@ static noinline void __init kernel_init_freeable(void)
 {
 	/* Now the scheduler is fully set up and can do blocking allocations */
 	gfp_allowed_mask = __GFP_BITS_MASK;
+	bootcrumb(0x5010);
 
 	/*
 	 * init can allocate pages on any node
@@ -1573,27 +1884,39 @@ static noinline void __init kernel_init_freeable(void)
 	smp_prepare_cpus(setup_max_cpus);
 
 	workqueue_init();
+	schedule_delayed_work(&bc_dwork, msecs_to_jiffies(50));
 
 	init_mm_internals();
 
 	rcu_init_tasks_generic();
 	do_pre_smp_initcalls();
+	bootcrumb(0x5012);
 	lockup_detector_init();
 
 	smp_init();
+	bootcrumb(0x5013);
 	sched_init_smp();
 
 	workqueue_init_topology();
 	async_init();
 	padata_init();
 	page_alloc_init_late();
+	bootcrumb(0x5014);
+	bc_stage("init:5014-pagealloc-late");
 
 	do_basic_setup();
+	bc_stage("init:5015-after-basic-setup");
+	bootcrumb(0x5015);
 
 	kunit_run_all_tests();
+	bc_stage("init:5016-after-kunit");
+	bootcrumb(0x5016);
 
 	wait_for_initramfs();
+	bc_stage("init:5017-after-wait-initramfs");
+	bootcrumb(0x5017);
 	console_on_rootfs();
+	bootcrumb(0x5018);
 
 	/*
 	 * check if there is an early userspace init.  If yes, let it do all
@@ -1603,6 +1926,8 @@ static noinline void __init kernel_init_freeable(void)
 		ramdisk_execute_command = NULL;
 		prepare_namespace();
 	}
+	bc_stage("init:5019-after-prepare-namespace");
+	bootcrumb(0x5019);
 
 	/*
 	 * Ok, we have completed the initial bootup, and
@@ -1614,4 +1939,6 @@ static noinline void __init kernel_init_freeable(void)
 	 */
 
 	integrity_load_keys();
+	bc_stage("init:501a-after-integrity");
+	bootcrumb(0x501a);
 }

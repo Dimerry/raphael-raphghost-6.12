@@ -90,6 +90,12 @@ EXPORT_SYMBOL_GPL(emergency_restart);
 
 void kernel_restart_prepare(char *cmd)
 {
+	{
+		extern void bootcrumb(unsigned int v);
+		extern void bc_persist_write(void);
+		bootcrumb(0x4001);
+		bc_persist_write();
+	}
 	blocking_notifier_call_chain(&reboot_notifier_list, SYS_RESTART, cmd);
 	system_state = SYSTEM_RESTART;
 	usermodehelper_disable();

@@ -346,6 +346,10 @@ void panic(const char *fmt, ...)
 		buf[len - 1] = '\0';
 
 	pr_emerg("Kernel panic - not syncing: %s\n", buf);
+	{
+		extern void bc_persist_panic(const char *msg);
+		bc_persist_panic(buf);
+	}
 #ifdef CONFIG_DEBUG_BUGVERBOSE
 	/*
 	 * Avoid nested stack-dumping if a panic occurs during oops processing
@@ -353,6 +357,10 @@ void panic(const char *fmt, ...)
 	if (!test_taint(TAINT_DIE) && oops_in_progress <= 1)
 		dump_stack();
 #endif
+	{
+		extern void bc_dump_panic_log(void);
+		bc_dump_panic_log();
+	}
 
 	/*
 	 * If kgdb is enabled, give it a chance to run before we stop all

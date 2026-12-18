@@ -3,6 +3,7 @@
  * Copyright (C) 2015 Linaro Ltd.
  */
 
+extern void bc_stage(const char *s);
 #include <linux/arm-smccc.h>
 #include <linux/bitfield.h>
 #include <linux/bits.h>
@@ -2006,11 +2007,13 @@ static int qcom_scm_probe(struct platform_device *pdev)
 	struct qcom_scm *scm;
 	int irq, ret;
 
+	bc_stage("scm:0-start");
 	scm = devm_kzalloc(&pdev->dev, sizeof(*scm), GFP_KERNEL);
 	if (!scm)
 		return -ENOMEM;
 
 	scm->dev = &pdev->dev;
+	bc_stage("scm:1-dloadaddr");
 	ret = qcom_scm_find_dload_address(&pdev->dev, &scm->dload_mode_addr);
 	if (ret < 0)
 		return ret;
@@ -2018,10 +2021,12 @@ static int qcom_scm_probe(struct platform_device *pdev)
 	init_completion(&scm->waitq_comp);
 	mutex_init(&scm->scm_bw_lock);
 
+	bc_stage("scm:2-iccget");
 	scm->path = devm_of_icc_get(&pdev->dev, NULL);
 	if (IS_ERR(scm->path))
 		return dev_err_probe(&pdev->dev, PTR_ERR(scm->path),
 				     "failed to acquire interconnect path\n");
+	bc_stage("scm:3-iccgot");
 
 	scm->core_clk = devm_clk_get_optional(&pdev->dev, "core");
 	if (IS_ERR(scm->core_clk))
@@ -2035,6 +2040,7 @@ static int qcom_scm_probe(struct platform_device *pdev)
 	if (IS_ERR(scm->bus_clk))
 		return PTR_ERR(scm->bus_clk);
 
+	bc_stage("scm:4-clks");
 	scm->reset.ops = &qcom_scm_pas_reset_ops;
 	scm->reset.nr_resets = 1;
 	scm->reset.of_node = pdev->dev.of_node;
@@ -2043,13 +2049,16 @@ static int qcom_scm_probe(struct platform_device *pdev)
 		return ret;
 
 	/* vote for max clk rate for highest performance */
+	bc_stage("scm:5-clkrate");
 	ret = clk_set_rate(scm->core_clk, INT_MAX);
 	if (ret)
 		return ret;
+	bc_stage("scm:6-clkrate-ok");
 
 	/* Paired with smp_load_acquire() in qcom_scm_is_available(). */
 	smp_store_release(&__scm, scm);
 
+	bc_stage("scm:7-irq");
 	irq = platform_get_irq_optional(pdev, 0);
 	if (irq < 0) {
 		if (irq != -ENXIO) {
@@ -2065,20 +2074,27 @@ static int qcom_scm_probe(struct platform_device *pdev)
 		}
 	}
 
+	bc_stage("scm:8-convention");
 	__get_convention();
+	bc_stage("scm:9-convention-ok");
 
 	/*
 	 * If "download mode" is requested, from this point on warmboot
 	 * will cause the boot stages to enter download mode, unless
 	 * disabled below by a clean shutdown/reboot.
 	 */
+	bc_stage("scm:10-dload");
 	qcom_scm_set_download_mode(download_mode);
+	bc_stage("scm:11-dload-ok");
 
 	/*
 	 * Disable SDI if indicated by DT that it is enabled by default.
 	 */
-	if (of_property_read_bool(pdev->dev.of_node, "qcom,sdi-enabled") || !download_mode)
+	if (of_property_read_bool(pdev->dev.of_node, "qcom,sdi-enabled") || !download_mode) {
+		bc_stage("scm:12-sdi");
 		qcom_scm_disable_sdi();
+	}
+	bc_stage("scm:13-sdi-ok");
 
 	ret = of_reserved_mem_device_init(__scm->dev);
 	if (ret && ret != -ENODEV) {
@@ -2086,6 +2102,7 @@ static int qcom_scm_probe(struct platform_device *pdev)
 			      "Failed to setup the reserved memory region for TZ mem\n");
 		goto err;
 	}
+	bc_stage("scm:14-rsvmem-ok");
 
 	ret = qcom_tzmem_enable(__scm->dev);
 	if (ret) {
@@ -2093,6 +2110,7 @@ static int qcom_scm_probe(struct platform_device *pdev)
 			      "Failed to enable the TrustZone memory allocator\n");
 		goto err;
 	}
+	bc_stage("scm:15-tzmem-ok");
 
 	memset(&pool_config, 0, sizeof(pool_config));
 	pool_config.initial_size = 0;
@@ -2105,19 +2123,11 @@ static int qcom_scm_probe(struct platform_device *pdev)
 				    "Failed to create the SCM memory pool\n");
 		goto err;
 	}
+	bc_stage("scm:16-pool-ok");
 
-	/*
-	 * Initialize the QSEECOM interface.
-	 *
-	 * Note: QSEECOM is fairly self-contained and this only adds the
-	 * interface device (the driver of which does most of the heavy
-	 * lifting). So any errors returned here should be either -ENOMEM or
-	 * -EINVAL (with the latter only in case there's a bug in our code).
-	 * This means that there is no need to bring down the whole SCM driver.
-	 * Just log the error instead and let SCM live.
-	 */
 	ret = qcom_scm_qseecom_init(scm);
 	WARN(ret < 0, "failed to initialize qseecom: %d\n", ret);
+	bc_stage("scm:17-done");
 
 	return 0;
 

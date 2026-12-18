@@ -758,7 +758,8 @@ static struct platform_driver qcom_cpufreq_hw_driver = {
 
 static int __init qcom_cpufreq_hw_init(void)
 {
-	return platform_driver_register(&qcom_cpufreq_hw_driver);
+	/* crumb29: disable cpufreq-hw */
+	return 0;
 }
 postcore_initcall(qcom_cpufreq_hw_init);
 

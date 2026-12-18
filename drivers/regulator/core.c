@@ -5633,6 +5633,16 @@ static struct regulator_coupler generic_regulator_coupler = {
 	.attach_regulator = generic_coupler_attach,
 };
 
+extern void bc_stage(const char *s);
+
+static bool bc_reg_wide(const struct regulator_desc *desc)
+{
+	return desc && desc->name &&
+	       !strcmp(desc->name, "wide_actuator_regulator");
+}
+
+#define BCRW_STAGE(tag) do { if (bc_reg_wide(regulator_desc)) bc_stage(tag); } while (0)
+
 /**
  * regulator_register - register regulator
  * @dev: the device that drive the regulator
@@ -5698,6 +5708,7 @@ regulator_register(struct device *dev,
 		goto rinse;
 	}
 
+	BCRW_STAGE("rgw:0-validated");
 	rdev = kzalloc(sizeof(struct regulator_dev), GFP_KERNEL);
 	if (rdev == NULL) {
 		ret = -ENOMEM;
@@ -5707,6 +5718,7 @@ regulator_register(struct device *dev,
 	dev_set_drvdata(&rdev->dev, rdev);
 	rdev->dev.class = &regulator_class;
 	spin_lock_init(&rdev->err_lock);
+	BCRW_STAGE("rgw:1-devinit");
 
 	/*
 	 * Duplicate the config so the driver could override it after
@@ -5718,8 +5730,10 @@ regulator_register(struct device *dev,
 		goto clean;
 	}
 
+	BCRW_STAGE("rgw:2-pre-ofinit");
 	init_data = regulator_of_get_init_data(dev, regulator_desc, config,
 					       &rdev->dev.of_node);
+	BCRW_STAGE("rgw:3-post-ofinit");
 
 	/*
 	 * Sometimes not all resources are probed already so we need to take
@@ -5787,7 +5801,9 @@ regulator_register(struct device *dev,
 	if ((rdev->supply_name && !rdev->supply) &&
 		(rdev->constraints->always_on ||
 		 rdev->constraints->boot_on)) {
+		BCRW_STAGE("rgw:4-supply-early-pre");
 		ret = regulator_resolve_supply(rdev);
+		BCRW_STAGE("rgw:4-supply-early-post");
 		if (ret)
 			rdev_dbg(rdev, "unable to resolve supply early: %pe\n",
 					 ERR_PTR(ret));
@@ -5797,13 +5813,17 @@ regulator_register(struct device *dev,
 
 	/* perform any regulator specific init */
 	if (init_data && init_data->regulator_init) {
+		BCRW_STAGE("rgw:5-reginit-pre");
 		ret = init_data->regulator_init(rdev->reg_data);
+		BCRW_STAGE("rgw:5-reginit-post");
 		if (ret < 0)
 			goto wash;
 	}
 
 	if (config->ena_gpiod) {
+		BCRW_STAGE("rgw:6-ena-gpio-pre");
 		ret = regulator_ena_gpio_request(rdev, config);
+		BCRW_STAGE("rgw:6-ena-gpio-post");
 		if (ret != 0) {
 			rdev_err(rdev, "Failed to request enable GPIO: %pe\n",
 				 ERR_PTR(ret));
@@ -5814,7 +5834,9 @@ regulator_register(struct device *dev,
 		dangling_of_gpiod = false;
 	}
 
+	BCRW_STAGE("rgw:7-constraints-pre");
 	ret = set_machine_constraints(rdev);
+	BCRW_STAGE("rgw:7-constraints-post");
 	if (ret == -EPROBE_DEFER && !resolved_early) {
 		/* Regulator might be in bypass mode and so needs its supply
 		 * to set the constraints
@@ -5825,17 +5847,23 @@ regulator_register(struct device *dev,
 		 */
 		rdev_dbg(rdev, "will resolve supply early: %s\n",
 			 rdev->supply_name);
+		BCRW_STAGE("rgw:8-defer-supply-pre");
 		ret = regulator_resolve_supply(rdev);
-		if (!ret)
+		BCRW_STAGE("rgw:8-defer-supply-post");
+		if (!ret) {
+			BCRW_STAGE("rgw:8-defer-constraints-pre");
 			ret = set_machine_constraints(rdev);
-		else
+			BCRW_STAGE("rgw:8-defer-constraints-post");
+		} else
 			rdev_dbg(rdev, "unable to resolve supply early: %pe\n",
 				 ERR_PTR(ret));
 	}
 	if (ret < 0)
 		goto wash;
 
+	BCRW_STAGE("rgw:9-coupling-pre");
 	ret = regulator_init_coupling(rdev);
+	BCRW_STAGE("rgw:9-coupling-post");
 	if (ret < 0)
 		goto wash;
 
@@ -5858,21 +5886,28 @@ regulator_register(struct device *dev,
 	    !rdev->desc->fixed_uV)
 		rdev->is_switch = true;
 
+	BCRW_STAGE("rgw:b-devadd-pre");
 	ret = device_add(&rdev->dev);
 	if (ret != 0)
 		goto unset_supplies;
+	BCRW_STAGE("rgw:b-devadd-post");
 
 	rdev_init_debugfs(rdev);
 
 	/* try to resolve regulators coupling since a new one was registered */
+	BCRW_STAGE("rgw:c-coupling-resolve-pre");
 	mutex_lock(&regulator_list_mutex);
 	regulator_resolve_coupling(rdev);
 	mutex_unlock(&regulator_list_mutex);
+	BCRW_STAGE("rgw:c-coupling-resolve-post");
 
 	/* try to resolve regulators supply since a new one was registered */
+	BCRW_STAGE("rgw:c2-class-resolve-pre");
 	class_for_each_device(&regulator_class, NULL, NULL,
 			      regulator_register_resolve_supply);
+	BCRW_STAGE("rgw:c2-class-resolve-post");
 	kfree(config);
+	BCRW_STAGE("rgw:d-success");
 	return rdev;
 
 unset_supplies:

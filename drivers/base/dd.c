@@ -32,6 +32,9 @@
 #include "base.h"
 #include "power/power.h"
 
+extern void bc_dump_mem_log(void);
+extern void bc_stage(const char *s);
+
 /*
  * Deferred Probe infrastructure.
  *
@@ -120,7 +123,11 @@ static void deferred_probe_work_func(struct work_struct *work)
 		device_pm_move_to_tail(dev);
 
 		dev_dbg(dev, "Retrying from deferred list\n");
+		if (!strcmp(dev_name(dev), "regulator-wide-actuator-regulator"))
+			bc_stage("dpw:1-pre-busprobe");
 		bus_probe_device(dev);
+		if (!strcmp(dev_name(dev), "regulator-wide-actuator-regulator"))
+			bc_stage("dpw:2-post-busprobe");
 		mutex_lock(&deferred_probe_mutex);
 
 		put_device(dev);
@@ -128,6 +135,14 @@ static void deferred_probe_work_func(struct work_struct *work)
 	mutex_unlock(&deferred_probe_mutex);
 }
 static DECLARE_WORK(deferred_probe_work, deferred_probe_work_func);
+static bool bc_deferred_phase;
+
+static void bc_wide_stage(struct device *dev, const char *tag)
+{
+	if (dev_name(dev) &&
+	    !strcmp(dev_name(dev), "regulator-wide-actuator-regulator"))
+		bc_stage(tag);
+}
 
 void driver_deferred_probe_add(struct device *dev)
 {
@@ -347,6 +362,7 @@ static int deferred_probe_initcall(void)
 			    &deferred_devs_fops);
 
 	driver_deferred_probe_enable = true;
+	bc_deferred_phase = true;
 	driver_deferred_probe_trigger();
 	/* Sort as many dependencies as possible before exiting initcalls */
 	flush_work(&deferred_probe_work);
@@ -666,6 +682,11 @@ static int really_probe(struct device *dev, const struct device_driver *drv)
 			   !drv->suppress_bind_attrs;
 	int ret, link_ret;
 
+	if (bc_deferred_phase) {
+		char bcprobe[64];
+		snprintf(bcprobe, sizeof(bcprobe), "pr:%s|%s", drv->name, dev_name(dev));
+		bc_stage(bcprobe);
+	}
 	if (defer_all_probes) {
 		/*
 		 * Value of defer_all_probes can be set only by
@@ -676,7 +697,9 @@ static int really_probe(struct device *dev, const struct device_driver *drv)
 		return -EPROBE_DEFER;
 	}
 
+	bc_wide_stage(dev, "prw:1-pre-links");
 	link_ret = device_links_check_suppliers(dev);
+	bc_wide_stage(dev, "prw:2-post-links");
 	if (link_ret == -EPROBE_DEFER)
 		return link_ret;
 
@@ -692,29 +715,44 @@ re_probe:
 	device_set_driver(dev, drv);
 
 	/* If using pinctrl, bind pins now before probing */
+	bc_wide_stage(dev, "prw:3-pre-pinctrl");
 	ret = pinctrl_bind_pins(dev);
+	bc_wide_stage(dev, ret ? "prw:3-pinctrl-err" : "prw:3-pinctrl-ok");
 	if (ret)
 		goto pinctrl_bind_failed;
 
 	if (dev->bus->dma_configure) {
+		bc_wide_stage(dev, "prw:4-pre-dma");
 		ret = dev->bus->dma_configure(dev);
+		bc_wide_stage(dev, ret ? "prw:4-dma-err" : "prw:4-dma-ok");
 		if (ret)
 			goto pinctrl_bind_failed;
 	}
 
+	bc_wide_stage(dev, "prw:5-pre-sysfs");
 	ret = driver_sysfs_add(dev);
+	bc_wide_stage(dev, ret ? "prw:5-sysfs-err" : "prw:5-sysfs-ok");
 	if (ret) {
 		dev_err(dev, "%s: driver_sysfs_add failed\n", __func__);
 		goto sysfs_failed;
 	}
 
 	if (dev->pm_domain && dev->pm_domain->activate) {
+		bc_wide_stage(dev, "prw:6-pre-pm");
 		ret = dev->pm_domain->activate(dev);
+		bc_wide_stage(dev, ret ? "prw:6-pm-err" : "prw:6-pm-ok");
 		if (ret)
 			goto probe_failed;
 	}
 
+	bc_wide_stage(dev, "prw:7-pre-driver-probe");
 	ret = call_driver_probe(dev, drv);
+	if (dev_name(dev) &&
+	    !strcmp(dev_name(dev), "regulator-wide-actuator-regulator")) {
+		char bcbuf[64];
+		snprintf(bcbuf, sizeof(bcbuf), "prw:8-probe-ret:%d", ret);
+		bc_stage(bcbuf);
+	}
 	if (ret) {
 		/*
 		 * If fw_devlink_best_effort is active (denoted by -EAGAIN), the
@@ -765,6 +803,7 @@ re_probe:
 		dev->pm_domain->sync(dev);
 
 	driver_bound(dev);
+	bc_wide_stage(dev, "prw:a-bound");
 	dev_dbg(dev, "bus: '%s': %s: bound device to driver %s\n",
 		drv->bus->name, __func__, drv->name);
 	goto done;
@@ -782,6 +821,12 @@ pinctrl_bind_failed:
 	device_links_no_driver(dev);
 	device_unbind_cleanup(dev);
 done:
+	if (dev_name(dev) &&
+	    !strcmp(dev_name(dev), "regulator-wide-actuator-regulator")) {
+		char bcbuf[64];
+		snprintf(bcbuf, sizeof(bcbuf), "prw:c-ret:%d", ret);
+		bc_stage(bcbuf);
+	}
 	return ret;
 }
 
