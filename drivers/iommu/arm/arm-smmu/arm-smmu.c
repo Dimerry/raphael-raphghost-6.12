@@ -1417,6 +1417,8 @@ struct arm_smmu_device *arm_smmu_get_by_fwnode(struct fwnode_handle *fwnode)
 	return dev ? dev_get_drvdata(dev) : NULL;
 }
 
+extern void bc_stage(const char *s);
+
 static struct iommu_device *arm_smmu_probe_device(struct device *dev)
 {
 	struct arm_smmu_device *smmu = NULL;
@@ -1424,6 +1426,7 @@ static struct iommu_device *arm_smmu_probe_device(struct device *dev)
 	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
 	int i, ret;
 
+	bc_stage("smmu:0-probe-dev-enter");
 	if (using_legacy_binding) {
 		ret = arm_smmu_register_legacy_master(dev, &smmu);
 
@@ -1437,6 +1440,7 @@ static struct iommu_device *arm_smmu_probe_device(struct device *dev)
 			goto out_free;
 	} else {
 		smmu = arm_smmu_get_by_fwnode(fwspec->iommu_fwnode);
+		bc_stage("smmu:1-get-by-fwnode");
 
 		/*
 		 * Defer probe if the relevant SMMU instance hasn't finished
@@ -1445,9 +1449,11 @@ static struct iommu_device *arm_smmu_probe_device(struct device *dev)
 		 * out, however, this is the most pragmatic option on the
 		 * table.
 		 */
-		if (!smmu)
+		if (!smmu) {
+			bc_stage("smmu:1b-smmu-not-bound");
 			return ERR_PTR(dev_err_probe(dev, -EPROBE_DEFER,
 						"smmu dev has not bound yet\n"));
+		}
 	}
 
 	ret = -EINVAL;
@@ -1478,18 +1484,24 @@ static struct iommu_device *arm_smmu_probe_device(struct device *dev)
 	while (i--)
 		cfg->smendx[i] = INVALID_SMENDX;
 
+	bc_stage("smmu:2-pre-rpm-get");
 	ret = arm_smmu_rpm_get(smmu);
+	bc_stage("smmu:3-post-rpm-get");
 	if (ret < 0)
 		goto out_cfg_free;
 
+	bc_stage("smmu:4-pre-master-alloc");
 	ret = arm_smmu_master_alloc_smes(dev);
+	bc_stage("smmu:5-post-master-alloc");
 	arm_smmu_rpm_put(smmu);
 
 	if (ret)
 		goto out_cfg_free;
 
+	bc_stage("smmu:6-pre-devlink");
 	device_link_add(dev, smmu->dev,
 			DL_FLAG_PM_RUNTIME | DL_FLAG_AUTOREMOVE_SUPPLIER);
+	bc_stage("smmu:7-done");
 
 	return &smmu->iommu;
 

@@ -17,9 +17,11 @@
 #include <dt-bindings/power/qcom-rpmpd.h>
 #include <dt-bindings/power/qcom,rpmhpd.h>
 
+extern void bc_stage(const char *s);
+
 #define domain_to_rpmhpd(domain) container_of(domain, struct rpmhpd, pd)
 
-#define RPMH_ARC_MAX_LEVELS	16
+#define RPMH_ARC_MAX_LEVELS	32
 
 /**
  * struct rpmhpd - top level RPMh power domain resource data structure
@@ -718,8 +720,10 @@ static int rpmhpd_aggregate_corner(struct rpmhpd *pd, unsigned int corner)
 
 	active_corner = max(this_active_corner, peer_active_corner);
 
+	bc_stage("rpd:4-send-pre");
 	ret = rpmhpd_send_corner(pd, RPMH_ACTIVE_ONLY_STATE, active_corner,
 				 active_corner > pd->active_corner);
+	bc_stage("rpd:5-send-done");
 	if (ret)
 		return ret;
 
@@ -749,13 +753,17 @@ static int rpmhpd_power_on(struct generic_pm_domain *domain)
 	int ret;
 
 	mutex_lock(&rpmhpd_lock);
+	bc_stage("rpd:0-pwr-locked");
 
 	corner = max(pd->corner, pd->enable_corner);
+	bc_stage("rpd:1-aggr-pre");
 	ret = rpmhpd_aggregate_corner(pd, corner);
+	bc_stage("rpd:2-aggr-done");
 	if (!ret)
 		pd->enabled = true;
 
 	mutex_unlock(&rpmhpd_lock);
+	bc_stage("rpd:3-pwr-done");
 
 	return ret;
 }
@@ -780,13 +788,19 @@ static int rpmhpd_set_performance_state(struct generic_pm_domain *domain,
 					unsigned int level)
 {
 	struct rpmhpd *pd = domain_to_rpmhpd(domain);
+	char bbuf[48];
 	int ret, i;
 
 	guard(mutex)(&rpmhpd_lock);
+	snprintf(bbuf, sizeof(bbuf), "rpd:%s:6L%zu:%u:%x",
+		 pd->pd.name, pd->level_count, (unsigned int)pd->enabled, level);
+	bc_stage(bbuf);
 
 	for (i = 0; i < pd->level_count; i++)
 		if (level <= pd->level[i])
 			break;
+	snprintf(bbuf, sizeof(bbuf), "rpd:%s:6a-i%d", pd->pd.name, i);
+	bc_stage(bbuf);
 
 	/*
 	 * If the level requested is more than that supported by the
@@ -794,18 +808,28 @@ static int rpmhpd_set_performance_state(struct generic_pm_domain *domain,
 	 */
 	if (i == pd->level_count)
 		i--;
+	snprintf(bbuf, sizeof(bbuf), "rpd:%s:6b-i%d", pd->pd.name, i);
+	bc_stage(bbuf);
 
 	if (pd->enabled) {
 		/* Ensure that the domain isn't turn off */
 		if (i < pd->enable_corner)
 			i = pd->enable_corner;
 
+		snprintf(bbuf, sizeof(bbuf), "rpd:%s:7-i%d", pd->pd.name, i);
+		bc_stage(bbuf);
 		ret = rpmhpd_aggregate_corner(pd, i);
-		if (ret)
+		bc_stage("rpd:8-pstate-done");
+		if (ret) {
+			bc_stage("rpd:9-pstate-err");
 			return ret;
+		}
+	} else {
+		bc_stage("rpd:6c-off");
 	}
 
 	pd->corner = i;
+	bc_stage("rpd:9-pstate-ret");
 
 	return 0;
 }
@@ -826,7 +850,8 @@ static int rpmhpd_update_level_mapping(struct rpmhpd *rpmhpd)
 		return -EINVAL;
 
 	for (i = 0; i < rpmhpd->level_count; i++) {
-		if (rpmhpd->skip_retention_level && buf[i] == RPMH_REGULATOR_LEVEL_RETENTION)
+		/* Retention is not an operational corner; skip by default. */
+		if (buf[i] == RPMH_REGULATOR_LEVEL_RETENTION)
 			continue;
 
 		rpmhpd->level[i] = buf[i];

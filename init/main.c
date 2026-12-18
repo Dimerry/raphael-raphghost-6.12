@@ -37,6 +37,8 @@
 #include <linux/kprobes.h>
 #include <linux/kmsan.h>
 #include <linux/vmalloc.h>
+#include <linux/mm.h>
+#include <asm/pgtable.h>
 #include <linux/kernel_stat.h>
 #include <linux/start_kernel.h>
 #include <linux/security.h>
@@ -1074,22 +1076,77 @@ void bc_dump_mem_log(void)
 {
 }
 
-void bc_stage(const char *s)
+bool bc_post_deferred;
+
+static DEFINE_SPINLOCK(bc_stage_lock);
+static u8 bc_stage_hist[2][32];
+static u32 bc_stage_seq;
+static void *bc_stage_nc[8];
+
+static int __init bc_stage_map_init(void)
 {
-	int i, j;
+	int i;
 
 	for (i = 0; i < 8; i++) {
-		u8 *p = (u8 *)__va(0xe3300000UL + (unsigned long)i * 0x1000UL);
-		u8 *q = p + 4032;
+		unsigned long phys = 0xe3300000UL + (unsigned long)i * 0x1000UL;
+		struct page *page = pfn_to_page(phys >> PAGE_SHIFT);
 
-		for (j = 0; j < 64; j++)
-			q[j] = 0;
-		for (j = 0; j < 63 && s[j]; j++)
-			q[j] = (u8)s[j];
-		dsb(ishst);
-		dcache_clean_poc((unsigned long)q, (unsigned long)q + 64);
-		dsb(ish);
+		bc_stage_nc[i] = vmap(&page, 1, VM_MAP,
+				      pgprot_writecombine(PAGE_KERNEL));
 	}
+	return 0;
+}
+core_initcall(bc_stage_map_init);
+
+void bc_stage(const char *s)
+{
+	u8 blk[64];
+	unsigned long flags;
+	unsigned int slot;
+	int i, k;
+
+	spin_lock_irqsave(&bc_stage_lock, flags);
+	bc_stage_seq++;
+	slot = bc_stage_seq & 1;
+	memset(bc_stage_hist[slot], 0, 32);
+	snprintf((char *)bc_stage_hist[slot], 32, "%04x:%.26s",
+		 bc_stage_seq & 0xffff, s ? s : "");
+	memcpy(blk, bc_stage_hist[0], 32);
+	memcpy(blk + 32, bc_stage_hist[1], 32);
+
+	if (bc_stage_nc[0]) {
+		/* Write through a Normal-NC vmap so data bypasses caches. */
+		for (i = 0; i < 8; i++) {
+			u8 *p = bc_stage_nc[i];
+
+			for (k = 0; k < 64; k++)
+				memcpy(p + k * 64, blk, 64);
+		}
+		dsb(ish);
+	} else {
+		/* Fallback before core_initcall: direct map + cache clean. */
+		for (i = 0; i < 8; i++) {
+			u8 *p = (u8 *)__va(0xe3300000UL + (unsigned long)i * 0x1000UL);
+
+			for (k = 0; k < 64; k++)
+				memcpy(p + k * 64, blk, 64);
+			dsb(ishst);
+			dcache_clean_pop((unsigned long)p, (unsigned long)p + 4096);
+			dsb(ish);
+		}
+
+		for (i = 0; i < 8; i++) {
+			u8 *p = (u8 *)__va(0xa1680000UL + (unsigned long)i * 0x100000UL);
+
+			for (k = 0; k < 64; k++)
+				memcpy(p + k * 64, blk, 64);
+			dsb(ishst);
+			dcache_clean_pop((unsigned long)p, (unsigned long)p + 4096);
+			dsb(ish);
+		}
+	}
+
+	spin_unlock_irqrestore(&bc_stage_lock, flags);
 }
 
 void bc_dump_panic_log(void)
@@ -1097,21 +1154,22 @@ void bc_dump_panic_log(void)
 	static char dbuf[8192];
 	struct kmsg_dump_iter iter;
 	size_t len = 0;
+	u32 v;
 	int i;
 
 	memset(dbuf, 0, sizeof(dbuf));
 	kmsg_dump_rewind(&iter);
 	kmsg_dump_get_buffer(&iter, false, dbuf + 64, 4000, &len);
+	v = (u32)len;
 	for (i = 0; i < 8; i++) {
 		u8 *p = (u8 *)__va(0xe3300000UL + (unsigned long)i * 0x1000UL);
-		u32 v = (u32)len;
 
 		memset(p, 0, 4096);
 		memcpy(p, "PANIC001", 8);
 		memcpy(p + 8, &v, 4);
 		memcpy(p + 64, dbuf + 64, len);
 		dsb(ishst);
-		dcache_clean_poc((unsigned long)p, (unsigned long)p + 4096);
+		dcache_clean_pop((unsigned long)p, (unsigned long)p + 4096);
 		dsb(ish);
 	}
 }
@@ -1562,10 +1620,24 @@ int __init_or_module do_one_initcall(initcall_t fn)
 
 	bootcrumb_initcall((unsigned long)fn);
 	bc_dump_mem_log();
+	if (bc_post_deferred) {
+		char bcbuf[64];
+
+		snprintf(bcbuf, sizeof(bcbuf), "ic:%08x",
+			 (unsigned int)((unsigned long)fn - (unsigned long)_text));
+		bc_stage(bcbuf);
+	}
 	do_trace_initcall_start(fn);
 	ret = fn();
 	bootcrumb_initcall_done((unsigned long)fn);
 	do_trace_initcall_finish(fn, ret);
+	if (bc_post_deferred) {
+		char bcbuf[64];
+
+		snprintf(bcbuf, sizeof(bcbuf), "icd:%08x",
+			 (unsigned int)((unsigned long)fn - (unsigned long)_text));
+		bc_stage(bcbuf);
+	}
 
 	msgbuf[0] = 0;
 

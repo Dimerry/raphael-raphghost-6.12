@@ -680,8 +680,15 @@ static const struct component_ops kgsl_mmu_component_ops = {
 	.unbind = kgsl_mmu_unbind,
 };
 
+extern void bc_stage(const char *s);
+
 static int kgsl_mmu_dev_probe(struct platform_device *pdev)
 {
+	bool is_cb = of_device_is_compatible(pdev->dev.of_node,
+					     "qcom,smmu-kgsl-cb");
+	int ret;
+
+	bc_stage(is_cb ? "kgm:0-enter-cb" : "kgm:0-enter-smmu");
 	/*
 	 * Add kgsl-smmu and context bank as a component device to establish
 	 * correct probe order with smmu driver.
@@ -698,15 +705,20 @@ static int kgsl_mmu_dev_probe(struct platform_device *pdev)
 	 * kgsl-smmu also need to be a component because we need kgsl-smmu
 	 * device info in order to initialize the context banks.
 	 */
-	if (of_device_is_compatible(pdev->dev.of_node,
-				"qcom,smmu-kgsl-cb")) {
-		return component_add(&pdev->dev, &kgsl_mmu_cb_component_ops);
+	if (is_cb) {
+		bc_stage("kgm:1-cb-pre-add");
+		ret = component_add(&pdev->dev, &kgsl_mmu_cb_component_ops);
+		bc_stage(ret ? "kgm:2-cb-add-err" : "kgm:2-cb-add-ok");
+		return ret;
 	}
 
 	/* Fill out the rest of the devices in the node */
+	bc_stage("kgm:3-smmu-pre-populate");
 	of_platform_populate(pdev->dev.of_node, NULL, NULL, &pdev->dev);
-
-	return component_add(&pdev->dev, &kgsl_mmu_component_ops);
+	bc_stage("kgm:4-smmu-pre-add");
+	ret = component_add(&pdev->dev, &kgsl_mmu_component_ops);
+	bc_stage(ret ? "kgm:5-smmu-add-err" : "kgm:5-smmu-add-ok");
+	return ret;
 }
 
 static void _kgsl_mmu_dev_remove(struct platform_device *pdev)

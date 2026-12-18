@@ -20,6 +20,8 @@
 #include "gdsc.h"
 #include "reset.h"
 
+extern void bc_stage(const char *s);
+
 enum {
 	P_BI_TCXO,
 	P_DISP_CC_PLL0_OUT_MAIN,
@@ -1257,19 +1259,24 @@ static int disp_cc_sm8250_probe(struct platform_device *pdev)
 	struct regmap *regmap;
 	int ret;
 
+	bc_stage("dcc:0-enter");
 	ret = devm_pm_runtime_enable(&pdev->dev);
 	if (ret)
 		return ret;
+	bc_stage("dcc:1-pm-en");
 
+	bc_stage("dcc:2-rsum-pre");
 	ret = pm_runtime_resume_and_get(&pdev->dev);
 	if (ret)
 		return ret;
+	bc_stage("dcc:3-rsum-done");
 
 	regmap = qcom_cc_map(pdev, &disp_cc_sm8250_desc);
 	if (IS_ERR(regmap)) {
 		pm_runtime_put(&pdev->dev);
 		return PTR_ERR(regmap);
 	}
+	bc_stage("dcc:4-map-done");
 
 	/* Apply differences for SM8150 and SM8350 */
 	BUILD_BUG_ON(CLK_ALPHA_PLL_TYPE_TRION != CLK_ALPHA_PLL_TYPE_LUCID);
@@ -1360,6 +1367,8 @@ static int disp_cc_sm8250_probe(struct platform_device *pdev)
 		disp_cc_sm8250_clocks[DISP_CC_MDSS_EDP_GTC_CLK_SRC] = NULL;
 	}
 
+	bc_stage("dcc:5-cfg-done");
+	bc_stage("dcc:6-pll-pre");
 	if (of_device_is_compatible(pdev->dev.of_node, "qcom,sm8350-dispcc")) {
 		clk_lucid_5lpe_pll_configure(&disp_cc_pll0, regmap, &disp_cc_pll0_config);
 		clk_lucid_5lpe_pll_configure(&disp_cc_pll1, regmap, &disp_cc_pll1_config);
@@ -1367,16 +1376,20 @@ static int disp_cc_sm8250_probe(struct platform_device *pdev)
 		clk_lucid_pll_configure(&disp_cc_pll0, regmap, &disp_cc_pll0_config);
 		clk_lucid_pll_configure(&disp_cc_pll1, regmap, &disp_cc_pll1_config);
 	}
+	bc_stage("dcc:7-pll-done");
 
 	/* Enable clock gating for MDP clocks */
 	regmap_update_bits(regmap, 0x8000, 0x10, 0x10);
 
 	/* Keep some clocks always-on */
 	qcom_branch_set_clk_en(regmap, 0x605c); /* DISP_CC_XO_CLK */
+	bc_stage("dcc:8-pre-cc");
 
 	ret = qcom_cc_really_probe(&pdev->dev, &disp_cc_sm8250_desc, regmap);
+	bc_stage("dcc:9-cc-done");
 
 	pm_runtime_put(&pdev->dev);
+	bc_stage("dcc:a-done");
 
 	return ret;
 }

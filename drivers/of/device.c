@@ -90,6 +90,8 @@ of_dma_set_restricted_buffer(struct device *dev, struct device_node *np)
  * can use a platform bus notifier and handle BUS_NOTIFY_ADD_DEVICE events
  * to fix up DMA configuration.
  */
+extern void bc_stage(const char *s);
+
 int of_dma_configure_id(struct device *dev, struct device_node *np,
 			bool force_dma, const u32 *id)
 {
@@ -99,12 +101,14 @@ int of_dma_configure_id(struct device *dev, struct device_node *np,
 	bool coherent, set_map = false;
 	int ret;
 
+	bc_stage("dma:o0-enter");
 	if (np == dev->of_node)
 		bus_np = __of_get_dma_parent(np);
 	else
 		bus_np = of_node_get(np);
 
 	ret = of_dma_get_range(bus_np, &map);
+	bc_stage("dma:o1-range-done");
 	of_node_put(bus_np);
 	if (ret < 0) {
 		/*
@@ -153,7 +157,9 @@ int of_dma_configure_id(struct device *dev, struct device_node *np,
 	dev_dbg(dev, "device is%sdma coherent\n",
 		coherent ? " " : " not ");
 
+	bc_stage("dma:o2-pre-iommu-cfg");
 	ret = of_iommu_configure(dev, np, id);
+	bc_stage("dma:o3-post-iommu-cfg");
 	if (ret == -EPROBE_DEFER) {
 		/* Don't touch range map if it wasn't set from a valid dma-ranges */
 		if (set_map)
@@ -165,11 +171,13 @@ int of_dma_configure_id(struct device *dev, struct device_node *np,
 	dev_dbg(dev, "device is%sbehind an iommu\n",
 		!ret ? " " : " not ");
 
+	bc_stage("dma:o4-pre-setup-dma-ops");
 	arch_setup_dma_ops(dev, coherent);
 
 	if (ret)
 		of_dma_set_restricted_buffer(dev, np);
 
+	bc_stage("dma:o5-done");
 	return 0;
 }
 EXPORT_SYMBOL_GPL(of_dma_configure_id);

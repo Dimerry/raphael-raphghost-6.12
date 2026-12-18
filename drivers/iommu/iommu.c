@@ -510,6 +510,8 @@ static void iommu_deinit_device(struct device *dev)
 
 DEFINE_MUTEX(iommu_probe_device_lock);
 
+extern void bc_stage(const char *s);
+
 static int __iommu_probe_device(struct device *dev, struct list_head *group_list)
 {
 	const struct iommu_ops *ops;
@@ -541,12 +543,16 @@ static int __iommu_probe_device(struct device *dev, struct list_head *group_list
 	if (dev->iommu_group)
 		return 0;
 
+	bc_stage("iom:p0-init-dev-pre");
 	ret = iommu_init_device(dev, ops);
+	bc_stage(ret ? "iom:p1-init-dev-err" : "iom:p1-init-dev-ok");
 	if (ret)
 		return ret;
 
 	group = dev->iommu_group;
+	bc_stage("iom:p2-group-alloc-pre");
 	gdev = iommu_group_alloc_device(group, dev);
+	bc_stage("iom:p3-group-alloc-post");
 	mutex_lock(&group->mutex);
 	if (IS_ERR(gdev)) {
 		ret = PTR_ERR(gdev);
@@ -566,7 +572,9 @@ static int __iommu_probe_device(struct device *dev, struct list_head *group_list
 		if (ret)
 			goto err_remove_gdev;
 	} else if (!group->default_domain && !group_list) {
+		bc_stage("iom:p4-default-domain-pre");
 		ret = iommu_setup_default_domain(group, 0);
+		bc_stage("iom:p5-default-domain-post");
 		if (ret)
 			goto err_remove_gdev;
 	} else if (!group->default_domain) {
@@ -579,8 +587,11 @@ static int __iommu_probe_device(struct device *dev, struct list_head *group_list
 			list_add_tail(&group->entry, group_list);
 	}
 
-	if (group->default_domain)
+	if (group->default_domain) {
+		bc_stage("iom:p6-dma-ops-pre");
 		iommu_setup_dma_ops(dev);
+		bc_stage("iom:p7-dma-ops-post");
+	}
 
 	mutex_unlock(&group->mutex);
 
@@ -603,14 +614,20 @@ int iommu_probe_device(struct device *dev)
 	int ret;
 
 	mutex_lock(&iommu_probe_device_lock);
+	bc_stage("iom:pi0-pre-inner");
 	ret = __iommu_probe_device(dev, NULL);
+	bc_stage("iom:pi1-post-inner");
 	mutex_unlock(&iommu_probe_device_lock);
 	if (ret)
 		return ret;
 
 	ops = dev_iommu_ops(dev);
-	if (ops->probe_finalize)
+	if (ops && ops->probe_finalize) {
+		bc_stage("iom:pi2-finalize-pre");
 		ops->probe_finalize(dev);
+		bc_stage("iom:pi3-finalize-post");
+	}
+	bc_stage("iom:pi4-done");
 
 	return 0;
 }

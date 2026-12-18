@@ -18,6 +18,8 @@
 #include "reset.h"
 #include "gdsc.h"
 
+extern void bc_stage(const char *s);
+
 struct qcom_cc {
 	struct qcom_reset_controller reset;
 	struct clk_regmap **rclks;
@@ -295,6 +297,7 @@ int qcom_cc_really_probe(struct device *dev,
 	size_t num_clk_hws = desc->num_clk_hws;
 	struct clk_hw **clk_hws = desc->clk_hws;
 
+	bc_stage("qcc:0-enter");
 	cc = devm_kzalloc(dev, sizeof(*cc), GFP_KERNEL);
 	if (!cc)
 		return -ENOMEM;
@@ -307,9 +310,11 @@ int qcom_cc_really_probe(struct device *dev,
 	reset->regmap = regmap;
 	reset->reset_map = desc->resets;
 
+	bc_stage("qcc:1-reset-pre");
 	ret = devm_reset_controller_register(dev, &reset->rcdev);
 	if (ret)
 		return ret;
+	bc_stage("qcc:2-reset-done");
 
 	if (desc->gdscs && desc->num_gdscs) {
 		scd = devm_kzalloc(dev, sizeof(*scd), GFP_KERNEL);
@@ -318,9 +323,11 @@ int qcom_cc_really_probe(struct device *dev,
 		scd->dev = dev;
 		scd->scs = desc->gdscs;
 		scd->num = desc->num_gdscs;
+		bc_stage("qcc:3-gdsc-pre");
 		ret = gdsc_register(scd, &reset->rcdev, regmap);
 		if (ret)
 			return ret;
+		bc_stage("qcc:4-gdsc-done");
 		ret = devm_add_action_or_reset(dev, qcom_cc_gdsc_unregister,
 					       scd);
 		if (ret)
@@ -331,27 +338,43 @@ int qcom_cc_really_probe(struct device *dev,
 	cc->num_rclks = num_clks;
 
 	qcom_cc_drop_protected(dev, cc);
+	bc_stage("qcc:5-prot-done");
 
 	for (i = 0; i < num_clk_hws; i++) {
 		ret = devm_clk_hw_register(dev, clk_hws[i]);
 		if (ret)
 			return ret;
 	}
+	bc_stage("qcc:6-hws-done");
 
 	for (i = 0; i < num_clks; i++) {
+		char qbuf[32];
+
 		if (!rclks[i])
 			continue;
 
+		snprintf(qbuf, sizeof(qbuf), "qcc:%.8s:c%d", dev_name(dev), i);
+		bc_stage(qbuf);
 		ret = devm_clk_register_regmap(dev, rclks[i]);
-		if (ret)
+		if (ret) {
+			snprintf(qbuf, sizeof(qbuf), "qcc:%.8s:e%d=%d",
+				 dev_name(dev), i, ret);
+			bc_stage(qbuf);
 			return ret;
+		}
 	}
+	bc_stage("qcc:7-clks-done");
 
+	bc_stage("qcc:8-prov-pre");
 	ret = devm_of_clk_add_hw_provider(dev, qcom_cc_clk_hw_get, cc);
 	if (ret)
 		return ret;
+	bc_stage("qcc:9-prov-done");
 
-	return qcom_cc_icc_register(dev, desc);
+	bc_stage("qcc:a-icc-pre");
+	ret = qcom_cc_icc_register(dev, desc);
+	bc_stage("qcc:b-done");
+	return ret;
 }
 EXPORT_SYMBOL_GPL(qcom_cc_really_probe);
 

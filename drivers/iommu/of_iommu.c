@@ -19,26 +19,33 @@
 
 #include "iommu-priv.h"
 
+extern void bc_stage(const char *s);
+
 static int of_iommu_xlate(struct device *dev,
 			  struct of_phandle_args *iommu_spec)
 {
 	const struct iommu_ops *ops;
 	int ret;
 
+	bc_stage("iom:x0-enter");
 	if (!of_device_is_available(iommu_spec->np))
 		return -ENODEV;
 
 	ret = iommu_fwspec_init(dev, of_fwnode_handle(iommu_spec->np));
+	bc_stage("iom:x1-fwspec-init");
 	if (ret == -EPROBE_DEFER)
 		return driver_deferred_probe_check_state(dev);
 	if (ret)
 		return ret;
 
 	ops = iommu_ops_from_fwnode(&iommu_spec->np->fwnode);
-	if (!ops->of_xlate || !try_module_get(ops->owner))
+	bc_stage("iom:x2-ops-lookup");
+	if (!ops || !ops->of_xlate || !try_module_get(ops->owner))
 		return -ENODEV;
 
+	bc_stage("iom:x3-pre-of-xlate");
 	ret = ops->of_xlate(dev, iommu_spec);
+	bc_stage("iom:x4-post-of-xlate");
 	module_put(ops->owner);
 	return ret;
 }
@@ -124,10 +131,12 @@ int of_iommu_configure(struct device *dev, struct device_node *master_np,
 	if (!master_np)
 		return -ENODEV;
 
+	bc_stage("iom:0-enter");
 	/* Serialise to make dev->iommu stable under our potential fwspec */
 	mutex_lock(&iommu_probe_device_lock);
 	if (dev_iommu_fwspec_get(dev)) {
 		mutex_unlock(&iommu_probe_device_lock);
+		bc_stage("iom:1-already");
 		return 0;
 	}
 	dev_iommu_present = dev->iommu;
@@ -148,7 +157,9 @@ int of_iommu_configure(struct device *dev, struct device_node *master_np,
 					     of_pci_iommu_init, &info);
 		of_pci_check_device_ats(dev, master_np);
 	} else {
+		bc_stage("iom:2-pre-configure-dev");
 		err = of_iommu_configure_device(master_np, dev, id);
+		bc_stage("iom:3-post-configure-dev");
 	}
 
 	if (err && dev_iommu_present)
@@ -156,9 +167,13 @@ int of_iommu_configure(struct device *dev, struct device_node *master_np,
 	else if (err && dev->iommu)
 		dev_iommu_free(dev);
 	mutex_unlock(&iommu_probe_device_lock);
+	bc_stage("iom:4-unlocked");
 
-	if (!err && dev->bus)
+	if (!err && dev->bus) {
+		bc_stage("iom:5-pre-probe-device");
 		err = iommu_probe_device(dev);
+		bc_stage("iom:6-post-probe-device");
+	}
 
 	if (err && err != -EPROBE_DEFER)
 		dev_dbg(dev, "Adding to IOMMU failed: %d\n", err);

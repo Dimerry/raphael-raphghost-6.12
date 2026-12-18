@@ -27,6 +27,20 @@
 /* Provides a unique ID for each genpd device */
 static DEFINE_IDA(genpd_ida);
 
+extern void bc_stage(const char *s);
+
+static inline bool bc_mmcx_genpd(const struct generic_pm_domain *genpd)
+{
+	return genpd && genpd->name && !strcmp(genpd->name, "mmcx");
+}
+
+static inline bool bc_disp_dev(const struct device *dev)
+{
+	const char *name = dev ? dev_name(dev) : NULL;
+
+	return name && !strncmp(name, "af00000", 7);
+}
+
 #define GENPD_RETRY_MAX_MS	250		/* Approximate */
 
 #define GENPD_DEV_CALLBACK(genpd, type, callback, dev)		\
@@ -317,14 +331,25 @@ static int _genpd_reeval_performance_state(struct generic_pm_domain *genpd,
 	struct pm_domain_data *pdd;
 	struct gpd_link *link;
 
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:r0-enter");
+
 	/* New requested state is same as Max requested state */
-	if (state == genpd->performance_state)
+	if (state == genpd->performance_state) {
+		if (bc_mmcx_genpd(genpd))
+			bc_stage("gp:r1-eq");
 		return state;
+	}
 
 	/* New requested state is higher than Max requested state */
-	if (state > genpd->performance_state)
+	if (state > genpd->performance_state) {
+		if (bc_mmcx_genpd(genpd))
+			bc_stage("gp:r2-gt");
 		return state;
+	}
 
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:r3-devloop");
 	/* Traverse all devices within the domain */
 	list_for_each_entry(pdd, &genpd->dev_list, list_node) {
 		pd_data = to_gpd_data(pdd);
@@ -347,11 +372,15 @@ static int _genpd_reeval_performance_state(struct generic_pm_domain *genpd,
 	 * Note that we also take vote from powered-off sub-domains into account
 	 * as the same is done for devices right now.
 	 */
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:r4-ploop");
 	list_for_each_entry(link, &genpd->parent_links, parent_node) {
 		if (link->performance_state > state)
 			state = link->performance_state;
 	}
 
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:r5-ret");
 	return state;
 }
 
@@ -424,11 +453,18 @@ static int _genpd_set_performance_state(struct generic_pm_domain *genpd,
 	struct gpd_link *link = NULL;
 	int ret;
 
-	if (state == genpd->performance_state)
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:s0-enter");
+	if (state == genpd->performance_state) {
+		if (bc_mmcx_genpd(genpd))
+			bc_stage("gp:s1-eq");
 		return 0;
+	}
 
 	/* When scaling up, propagate to parents first in normal order */
 	if (state > genpd->performance_state) {
+		if (bc_mmcx_genpd(genpd))
+			bc_stage("gp:s2-up");
 		list_for_each_entry(link, &genpd->child_links, child_node) {
 			ret = _genpd_set_parent_state(genpd, link, state, depth);
 			if (ret)
@@ -436,8 +472,12 @@ static int _genpd_set_performance_state(struct generic_pm_domain *genpd,
 		}
 	}
 
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:s3-cb-pre");
 	if (genpd->set_performance_state) {
 		ret = genpd->set_performance_state(genpd, state);
+		if (bc_mmcx_genpd(genpd))
+			bc_stage("gp:s4-cb-done");
 		if (ret) {
 			if (link)
 				goto rollback_parents_up;
@@ -447,6 +487,8 @@ static int _genpd_set_performance_state(struct generic_pm_domain *genpd,
 
 	/* When scaling down, propagate to parents last in reverse order */
 	if (state < genpd->performance_state) {
+		if (bc_mmcx_genpd(genpd))
+			bc_stage("gp:s5-down");
 		list_for_each_entry_reverse(link, &genpd->child_links, child_node) {
 			ret = _genpd_set_parent_state(genpd, link, state, depth);
 			if (ret)
@@ -454,6 +496,8 @@ static int _genpd_set_performance_state(struct generic_pm_domain *genpd,
 		}
 	}
 
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:s6-ret");
 	genpd->performance_state = state;
 	return 0;
 
@@ -474,17 +518,32 @@ static int genpd_set_performance_state(struct device *dev, unsigned int state)
 	unsigned int prev_state;
 	int ret;
 
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:p0-enter");
 	prev_state = gpd_data->performance_state;
-	if (prev_state == state)
+	if (prev_state == state) {
+		if (bc_mmcx_genpd(genpd))
+			bc_stage("gp:p1-prev-eq");
 		return 0;
+	}
 
 	gpd_data->performance_state = state;
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:p2-reeval-pre");
 	state = _genpd_reeval_performance_state(genpd, state);
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:p3-reeval-done");
 
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:p4-set-pre");
 	ret = _genpd_set_performance_state(genpd, state, 0);
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:p5-set-done");
 	if (ret)
 		gpd_data->performance_state = prev_state;
 
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:p6-ret");
 	return ret;
 }
 
@@ -511,15 +570,29 @@ static int genpd_dev_pm_set_performance_state(struct device *dev,
 	struct generic_pm_domain *genpd = dev_to_genpd(dev);
 	int ret = 0;
 
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:d0-pre-lock");
 	genpd_lock(genpd);
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:d1-locked");
 	if (pm_runtime_suspended(dev)) {
+		if (bc_mmcx_genpd(genpd))
+			bc_stage("gp:d2-susp");
 		dev_gpd_data(dev)->rpm_pstate = state;
 	} else {
+		if (bc_mmcx_genpd(genpd))
+			bc_stage("gp:d3-set-pre");
 		ret = genpd_set_performance_state(dev, state);
+		if (bc_mmcx_genpd(genpd))
+			bc_stage("gp:d4-set-done");
 		if (!ret)
 			dev_gpd_data(dev)->rpm_pstate = 0;
 	}
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:d5-unlock");
 	genpd_unlock(genpd);
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:d6-ret");
 
 	return ret;
 }
@@ -543,6 +616,8 @@ int dev_pm_genpd_set_performance_state(struct device *dev, unsigned int state)
 {
 	struct generic_pm_domain *genpd;
 
+	if (bc_disp_dev(dev))
+		bc_stage("gp:c0-call");
 	genpd = dev_to_genpd_safe(dev);
 	if (!genpd)
 		return -ENODEV;
@@ -736,9 +811,13 @@ static int _genpd_power_on(struct generic_pm_domain *genpd, bool timed)
 	int ret;
 
 	/* Notify consumers that we are about to power on. */
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:n1-notif-pre");
 	ret = raw_notifier_call_chain_robust(&genpd->power_notifiers,
 					     GENPD_NOTIFY_PRE_ON,
 					     GENPD_NOTIFY_OFF, NULL);
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:n2-notif-done");
 	ret = notifier_to_errno(ret);
 	if (ret)
 		return ret;
@@ -748,7 +827,11 @@ static int _genpd_power_on(struct generic_pm_domain *genpd, bool timed)
 
 	timed = timed && genpd->gd && !genpd->states[state_idx].fwnode;
 	if (!timed) {
+		if (bc_mmcx_genpd(genpd))
+			bc_stage("gp:n3-cb-pre");
 		ret = genpd->power_on(genpd);
+		if (bc_mmcx_genpd(genpd))
+			bc_stage("gp:n4-cb-done");
 		if (ret)
 			goto err;
 
@@ -770,7 +853,11 @@ static int _genpd_power_on(struct generic_pm_domain *genpd, bool timed)
 		 dev_name(&genpd->dev), "on", elapsed_ns);
 
 out:
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:n5-out-pre");
 	raw_notifier_call_chain(&genpd->power_notifiers, GENPD_NOTIFY_ON, NULL);
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:n6-out-done");
 	genpd->synced_poweroff = false;
 	return 0;
 err:
@@ -954,8 +1041,13 @@ static int genpd_power_on(struct generic_pm_domain *genpd, unsigned int depth)
 	struct gpd_link *link;
 	int ret = 0;
 
-	if (genpd_status_on(genpd))
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:o0-enter");
+	if (genpd_status_on(genpd)) {
+		if (bc_mmcx_genpd(genpd))
+			bc_stage("gp:o1-early-on");
 		return 0;
+	}
 
 	/*
 	 * The list is guaranteed not to change while the loop below is being
@@ -977,12 +1069,18 @@ static int genpd_power_on(struct generic_pm_domain *genpd, unsigned int depth)
 		}
 	}
 
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:o2-parents-done");
 	ret = _genpd_power_on(genpd, true);
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:o3-call-done");
 	if (ret)
 		goto err;
 
 	genpd->status = GENPD_STATE_ON;
 	genpd_update_accounting(genpd);
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:o4-status-on");
 
 	return 0;
 
@@ -1201,13 +1299,18 @@ static int genpd_runtime_resume(struct device *dev)
 	bool timed = td && pm_runtime_enabled(dev);
 	ktime_t time_start = 0;
 	s64 elapsed_ns;
+	bool dcc_trace = dev_name(dev) && !strncmp(dev_name(dev), "af00000", 7);
 	int ret;
 
 	dev_dbg(dev, "%s()\n", __func__);
+	if (dcc_trace)
+		bc_stage("gd:0-enter");
 
 	genpd = dev_to_genpd(dev);
 	if (IS_ERR(genpd))
 		return -EINVAL;
+	if (dcc_trace)
+		bc_stage("gd:1-genpd-ok");
 
 	/*
 	 * As we don't power off a non IRQ safe domain, which holds
@@ -1217,9 +1320,19 @@ static int genpd_runtime_resume(struct device *dev)
 		goto out;
 
 	genpd_lock(genpd);
+	if (dcc_trace)
+		bc_stage("gd:2-locked");
 	genpd_restore_performance_state(dev, gpd_data->rpm_pstate);
+	if (dcc_trace)
+		bc_stage("gd:3-pstate-done");
+	if (dcc_trace)
+		bc_stage("gd:4-poweron-pre");
 	ret = genpd_power_on(genpd, 0);
+	if (dcc_trace)
+		bc_stage("gd:5-poweron-done");
 	genpd_unlock(genpd);
+	if (dcc_trace)
+		bc_stage("gd:6-unlocked");
 
 	if (ret)
 		return ret;
@@ -1229,11 +1342,19 @@ static int genpd_runtime_resume(struct device *dev)
 	if (timed)
 		time_start = ktime_get();
 
+	if (dcc_trace)
+		bc_stage("gd:7-start-dev-pre");
 	ret = genpd_start_dev(genpd, dev);
+	if (dcc_trace)
+		bc_stage("gd:8-start-dev-done");
 	if (ret)
 		goto err_poweroff;
 
+	if (dcc_trace)
+		bc_stage("gd:9-cb-pre");
 	ret = __genpd_runtime_resume(dev);
+	if (dcc_trace)
+		bc_stage("gd:a-cb-done");
 	if (ret)
 		goto err_stop;
 
@@ -1825,10 +1946,14 @@ static int genpd_add_device(struct generic_pm_domain *genpd, struct device *dev,
 
 	dev_dbg(dev, "%s()\n", __func__);
 
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:g0-enter");
 	gpd_data = genpd_alloc_dev_data(dev, gd);
 	if (IS_ERR(gpd_data))
 		return PTR_ERR(gpd_data);
 
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:g1-alloc-done");
 	gpd_data->cpu = genpd_get_cpu(genpd, base_dev);
 
 	gpd_data->hw_mode = genpd->get_hwmode_dev ? genpd->get_hwmode_dev(genpd, dev) : false;
@@ -1837,7 +1962,11 @@ static int genpd_add_device(struct generic_pm_domain *genpd, struct device *dev,
 	if (ret)
 		goto out;
 
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:g2-lock-pre");
 	genpd_lock(genpd);
+	if (bc_mmcx_genpd(genpd))
+		bc_stage("gp:g3-locked");
 
 	genpd_set_cpumask(genpd, gpd_data->cpu);
 
@@ -1849,12 +1978,17 @@ static int genpd_add_device(struct generic_pm_domain *genpd, struct device *dev,
 
 	genpd_unlock(genpd);
 	dev_pm_domain_set(dev, &genpd->domain);
+ if (bc_mmcx_genpd(genpd))
+	bc_stage("gp:g4-domain-set");
  out:
 	if (ret)
 		genpd_free_dev_data(dev, gpd_data);
-	else
+	else {
 		dev_pm_qos_add_notifier(dev, &gpd_data->nb,
 					DEV_PM_QOS_RESUME_LATENCY);
+		if (bc_mmcx_genpd(genpd))
+			bc_stage("gp:g5-qos-done");
+	}
 
 	return ret;
 }
@@ -2965,6 +3099,8 @@ static int __genpd_dev_pm_attach(struct device *dev, struct device *base_dev,
 	int pstate;
 	int ret;
 
+	if (bc_disp_dev(dev))
+		bc_stage("gp:a0-enter");
 	ret = of_parse_phandle_with_args(dev->of_node, "power-domains",
 				"#power-domain-cells", index, &pd_args);
 	if (ret < 0)
@@ -2979,11 +3115,17 @@ static int __genpd_dev_pm_attach(struct device *dev, struct device *base_dev,
 			__func__, PTR_ERR(pd));
 		return driver_deferred_probe_check_state(base_dev);
 	}
+	if (bc_disp_dev(dev))
+		bc_stage("gp:a1-provider-ok");
 
 	dev_dbg(dev, "adding to PM domain %s\n", pd->name);
 
+	if (bc_disp_dev(dev))
+		bc_stage("gp:a2-add-pre");
 	ret = genpd_add_device(pd, dev, base_dev);
 	mutex_unlock(&gpd_list_lock);
+	if (bc_disp_dev(dev))
+		bc_stage("gp:a3-add-done");
 
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "failed to add to PM domain %s\n", pd->name);
@@ -2992,22 +3134,38 @@ static int __genpd_dev_pm_attach(struct device *dev, struct device *base_dev,
 	dev->pm_domain->sync = genpd_dev_pm_sync;
 
 	/* Set the default performance state */
+	if (bc_disp_dev(dev))
+		bc_stage("gp:a4-opp-read-pre");
 	pstate = of_get_required_opp_performance_state(dev->of_node, index);
+	if (bc_disp_dev(dev))
+		bc_stage("gp:a5-opp-read-done");
 	if (pstate < 0 && pstate != -ENODEV && pstate != -EOPNOTSUPP) {
 		ret = pstate;
 		goto err;
 	} else if (pstate > 0) {
+		if (bc_disp_dev(dev))
+			bc_stage("gp:a6-set-pre");
 		ret = dev_pm_genpd_set_performance_state(dev, pstate);
+		if (bc_disp_dev(dev))
+			bc_stage("gp:a7-set-done");
 		if (ret)
 			goto err;
 		dev_gpd_data(dev)->default_pstate = pstate;
 	}
 
 	if (power_on) {
+		if (bc_disp_dev(dev))
+			bc_stage("gp:a8-pwr-lock-pre");
 		genpd_lock(pd);
+		if (bc_disp_dev(dev))
+			bc_stage("gp:a9-pwr-locked");
 		ret = genpd_power_on(pd, 0);
+		if (bc_disp_dev(dev))
+			bc_stage("gp:aa-pwr-unlock");
 		genpd_unlock(pd);
 	}
+	if (bc_disp_dev(dev))
+		bc_stage("gp:ab-ret");
 
 	if (ret) {
 		/* Drop the default performance state */

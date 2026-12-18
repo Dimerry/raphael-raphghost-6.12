@@ -10,6 +10,13 @@
 #include <linux/slab.h>
 #include <linux/debugfs.h>
 
+extern void bc_stage(const char *s);
+
+static bool bc_comp_gfx(struct device *dev)
+{
+	return dev && dev_name(dev) && strstr(dev_name(dev), "gfx3d_user");
+}
+
 /**
  * DOC: overview
  *
@@ -228,15 +235,22 @@ static int try_to_bring_up_aggregate_device(struct aggregate_device *adev,
 	struct component *component)
 {
 	int ret;
+	bool gfx = component && bc_comp_gfx(component->dev);
 
+	if (gfx)
+		bc_stage("cmp:a-enter");
 	dev_dbg(adev->parent, "trying to bring up adev\n");
 
 	if (find_components(adev)) {
+		if (gfx)
+			bc_stage("cmp:a-incomplete");
 		dev_dbg(adev->parent, "master has incomplete components\n");
 		return 0;
 	}
 
 	if (component && component->adev != adev) {
+		if (gfx)
+			bc_stage("cmp:a-not-for-dev");
 		dev_dbg(adev->parent, "master is not for this component (%s)\n",
 			dev_name(component->dev));
 		return 0;
@@ -246,7 +260,15 @@ static int try_to_bring_up_aggregate_device(struct aggregate_device *adev,
 		return -ENOMEM;
 
 	/* Found all components */
+	if (gfx)
+		bc_stage("cmp:a-pre-bind");
 	ret = adev->ops->bind(adev->parent);
+	if (gfx) {
+		char b[64];
+
+		snprintf(b, sizeof(b), "cmp:a-bind-ret:%d", ret);
+		bc_stage(b);
+	}
 	if (ret < 0) {
 		devres_release_group(adev->parent, NULL);
 		if (ret != -EPROBE_DEFER)
@@ -256,6 +278,8 @@ static int try_to_bring_up_aggregate_device(struct aggregate_device *adev,
 
 	devres_close_group(adev->parent, NULL);
 	adev->bound = true;
+	if (gfx)
+		bc_stage("cmp:a-bound");
 	return 1;
 }
 
@@ -263,14 +287,27 @@ static int try_to_bring_up_masters(struct component *component)
 {
 	struct aggregate_device *adev;
 	int ret = 0;
+	bool gfx = component && bc_comp_gfx(component->dev);
 
+	if (gfx)
+		bc_stage("cmp:m-enter");
 	list_for_each_entry(adev, &aggregate_devices, node) {
 		if (!adev->bound) {
+			if (gfx)
+				bc_stage("cmp:m-iter");
 			ret = try_to_bring_up_aggregate_device(adev, component);
+			if (gfx) {
+				char b[64];
+
+				snprintf(b, sizeof(b), "cmp:m-iter-ret:%d", ret);
+				bc_stage(b);
+			}
 			if (ret != 0)
 				break;
 		}
 	}
+	if (gfx)
+		bc_stage("cmp:m-exit");
 
 	return ret;
 }
@@ -713,6 +750,7 @@ static int __component_add(struct device *dev, const struct component_ops *ops,
 {
 	struct component *component;
 	int ret;
+	bool gfx = bc_comp_gfx(dev);
 
 	component = kzalloc(sizeof(*component), GFP_KERNEL);
 	if (!component)
@@ -724,10 +762,22 @@ static int __component_add(struct device *dev, const struct component_ops *ops,
 
 	dev_dbg(dev, "adding component (ops %ps)\n", ops);
 
+	if (gfx)
+		bc_stage("cmp:0-pre-lock");
 	mutex_lock(&component_mutex);
+	if (gfx)
+		bc_stage("cmp:1-locked");
 	list_add_tail(&component->node, &component_list);
+	if (gfx)
+		bc_stage("cmp:2-pre-try");
 
 	ret = try_to_bring_up_masters(component);
+	if (gfx) {
+		char b[64];
+
+		snprintf(b, sizeof(b), "cmp:3-try-ret:%d", ret);
+		bc_stage(b);
+	}
 	if (ret < 0) {
 		if (component->adev)
 			remove_component(component->adev, component);
@@ -736,6 +786,8 @@ static int __component_add(struct device *dev, const struct component_ops *ops,
 		kfree(component);
 	}
 	mutex_unlock(&component_mutex);
+	if (gfx)
+		bc_stage("cmp:4-done");
 
 	return ret < 0 ? ret : 0;
 }

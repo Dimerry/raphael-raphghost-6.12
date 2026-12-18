@@ -49,6 +49,8 @@ static pm_callback_t __rpm_get_callback(struct device *dev, size_t cb_offset)
 #define RPM_GET_CALLBACK(dev, callback) \
 		__rpm_get_callback(dev, offsetof(struct dev_pm_ops, callback))
 
+extern void bc_stage(const char *s);
+
 static int rpm_resume(struct device *dev, int rpmflags);
 static int rpm_suspend(struct device *dev, int rpmflags);
 
@@ -364,11 +366,14 @@ static int __rpm_callback(int (*cb)(struct device *), struct device *dev)
 {
 	int retval = 0, idx;
 	bool use_links = dev->power.links_count > 0;
+	bool dcc_trace = dev_name(dev) && !strncmp(dev_name(dev), "af00000", 7);
 
 	if (dev->power.irq_safe) {
 		spin_unlock(&dev->power.lock);
 	} else {
 		spin_unlock_irq(&dev->power.lock);
+		if (dcc_trace)
+			bc_stage("rc:0-enter");
 
 		/*
 		 * Resume suppliers if necessary.
@@ -379,8 +384,12 @@ static int __rpm_callback(int (*cb)(struct device *), struct device *dev)
 		 */
 		if (use_links && dev->power.runtime_status == RPM_RESUMING) {
 			idx = device_links_read_lock();
+			if (dcc_trace)
+				bc_stage("rc:1-sup-pre");
 
 			retval = rpm_get_suppliers(dev);
+			if (dcc_trace)
+				bc_stage("rc:2-sup-done");
 			if (retval) {
 				rpm_put_suppliers(dev);
 				goto fail;
@@ -390,8 +399,12 @@ static int __rpm_callback(int (*cb)(struct device *), struct device *dev)
 		}
 	}
 
+	if (dcc_trace)
+		bc_stage("rc:3-cb-pre");
 	if (cb)
 		retval = cb(dev);
+	if (dcc_trace)
+		bc_stage("rc:4-cb-done");
 
 	if (dev->power.irq_safe) {
 		spin_lock(&dev->power.lock);

@@ -1348,11 +1348,18 @@ static int platform_uevent(const struct device *dev, struct kobj_uevent_env *env
 	return 0;
 }
 
+extern void bc_stage(const char *s);
+
 static int platform_probe(struct device *_dev)
 {
 	struct platform_driver *drv = to_platform_driver(_dev->driver);
 	struct platform_device *dev = to_platform_device(_dev);
 	int ret;
+	bool disp_trace = _dev && dev_name(_dev) &&
+			  !strncmp(dev_name(_dev), "af00000", 7);
+
+	if (disp_trace)
+		bc_stage("pf:0-enter");
 
 	/*
 	 * A driver registered using platform_driver_probe() cannot be bound
@@ -1364,16 +1371,28 @@ static int platform_probe(struct device *_dev)
 	if (unlikely(drv->probe == platform_probe_fail))
 		return -ENXIO;
 
+	if (disp_trace)
+		bc_stage("pf:1-pre-clk");
 	ret = of_clk_set_defaults(_dev->of_node, false);
+	if (disp_trace)
+		bc_stage(ret < 0 ? "pf:2-clk-err" : "pf:2-clk-done");
 	if (ret < 0)
 		return ret;
 
+	if (disp_trace)
+		bc_stage("pf:3-pre-pm");
 	ret = dev_pm_domain_attach(_dev, true);
+	if (disp_trace)
+		bc_stage("pf:4-pm-done");
 	if (ret)
 		goto out;
 
+	if (disp_trace)
+		bc_stage("pf:5-pre-drv");
 	if (drv->probe) {
 		ret = drv->probe(dev);
+		if (disp_trace)
+			bc_stage("pf:6-drv-done");
 		if (ret)
 			dev_pm_domain_detach(_dev, true);
 	}
@@ -1410,6 +1429,8 @@ static void platform_shutdown(struct device *_dev)
 		drv->shutdown(dev);
 }
 
+extern void bc_stage(const char *s);
+
 static int platform_dma_configure(struct device *dev)
 {
 	struct platform_driver *drv = to_platform_driver(dev->driver);
@@ -1418,15 +1439,21 @@ static int platform_dma_configure(struct device *dev)
 	int ret = 0;
 
 	if (is_of_node(fwnode)) {
+		bc_stage("dma:p0-of-pre");
 		ret = of_dma_configure(dev, to_of_node(fwnode), true);
+		bc_stage("dma:p1-of-post");
 	} else if (is_acpi_device_node(fwnode)) {
 		attr = acpi_get_dma_attr(to_acpi_device_node(fwnode));
 		ret = acpi_dma_configure(dev, attr);
 	}
-	if (ret || drv->driver_managed_dma)
+	if (ret || drv->driver_managed_dma) {
+		bc_stage("dma:p2-return");
 		return ret;
+	}
 
+	bc_stage("dma:p3-usedef-pre");
 	ret = iommu_device_use_default_domain(dev);
+	bc_stage("dma:p4-usedef-post");
 	if (ret)
 		arch_teardown_dma_ops(dev);
 

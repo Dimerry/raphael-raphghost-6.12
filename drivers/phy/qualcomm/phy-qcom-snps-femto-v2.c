@@ -16,6 +16,11 @@
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
 #include <linux/slab.h>
+#include <linux/string.h>
+
+extern void bc_stage(const char *s);
+
+#define PHYH_STAGE(tag)	bc_stage(tag)
 
 #define USB2_PHY_USB_PHY_UTMI_CTRL0		(0x3c)
 #define SLEEPM					BIT(0)
@@ -570,21 +575,28 @@ static int qcom_snps_hsphy_probe(struct platform_device *pdev)
 	int ret, i;
 	int num;
 
+	PHYH_STAGE("phyh:0-enter");
 	hsphy = devm_kzalloc(dev, sizeof(*hsphy), GFP_KERNEL);
 	if (!hsphy)
 		return -ENOMEM;
 
 	hsphy->dev = dev;
 
+	PHYH_STAGE("phyh:1-pre-iomap");
 	hsphy->base = devm_platform_ioremap_resource(pdev, 0);
+	PHYH_STAGE("phyh:2-post-iomap");
 	if (IS_ERR(hsphy->base))
 		return PTR_ERR(hsphy->base);
 
+	PHYH_STAGE("phyh:3-pre-clk-init");
 	ret = qcom_snps_hsphy_clk_init(hsphy);
+	PHYH_STAGE("phyh:4-post-clk-init");
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to initialize clocks\n");
 
+	PHYH_STAGE("phyh:5-pre-reset-get");
 	hsphy->phy_reset = devm_reset_control_get_exclusive(&pdev->dev, NULL);
+	PHYH_STAGE("phyh:6-post-reset-get");
 	if (IS_ERR(hsphy->phy_reset)) {
 		dev_err(dev, "failed to get phy core reset\n");
 		return PTR_ERR(hsphy->phy_reset);
@@ -594,11 +606,14 @@ static int qcom_snps_hsphy_probe(struct platform_device *pdev)
 	for (i = 0; i < num; i++)
 		hsphy->vregs[i].supply = qcom_snps_hsphy_vreg_names[i];
 
+	PHYH_STAGE("phyh:7-pre-vreg-get");
 	ret = devm_regulator_bulk_get(dev, num, hsphy->vregs);
+	PHYH_STAGE("phyh:8-post-vreg-get");
 	if (ret)
 		return dev_err_probe(dev, ret,
 				     "failed to get regulator supplies\n");
 
+	PHYH_STAGE("phyh:9-pre-pm");
 	pm_runtime_set_active(dev);
 	pm_runtime_enable(dev);
 	/*
@@ -606,8 +621,11 @@ static int qcom_snps_hsphy_probe(struct platform_device *pdev)
 	 * it using power/control in sysfs.
 	 */
 	pm_runtime_forbid(dev);
+	PHYH_STAGE("phyh:a-post-pm");
 
+	PHYH_STAGE("phyh:b-pre-phy-create");
 	generic_phy = devm_phy_create(dev, NULL, &qcom_snps_hsphy_gen_ops);
+	PHYH_STAGE("phyh:c-post-phy-create");
 	if (IS_ERR(generic_phy)) {
 		ret = PTR_ERR(generic_phy);
 		dev_err(dev, "failed to create phy, %d\n", ret);
@@ -617,14 +635,19 @@ static int qcom_snps_hsphy_probe(struct platform_device *pdev)
 
 	dev_set_drvdata(dev, hsphy);
 	phy_set_drvdata(generic_phy, hsphy);
+	PHYH_STAGE("phyh:d-pre-override");
 	qcom_snps_hsphy_read_override_param_seq(dev);
+	PHYH_STAGE("phyh:e-post-override");
 
+	PHYH_STAGE("phyh:f-pre-provider");
 	phy_provider = devm_of_phy_provider_register(dev, of_phy_simple_xlate);
+	PHYH_STAGE("phyh:g-post-provider");
 	if (!IS_ERR(phy_provider))
 		dev_dbg(dev, "Registered Qcom-SNPS HS phy\n");
 	else
 		pm_runtime_disable(dev);
 
+	PHYH_STAGE("phyh:h-done");
 	return PTR_ERR_OR_ZERO(phy_provider);
 }
 
