@@ -10,6 +10,11 @@ tree for Redmi K20 Pro (`raphael`). Work in progress is on branch `port-6.12`.
 - Latest WIP release (AnyKernel3 zip, `Image.gz-dtb`, screen-debug kernel,
   Zundamon recovery boot image):
   https://github.com/Dimerry/raphael-raphghost-6.12/releases/tag/wip-2026-12-17
+- Latest debug branch (`debug-2026-12-18`, fine-grained late deferred-probe /
+  pinctrl / regulator stage markers) and crumb35 test images:
+  https://github.com/Dimerry/raphael-raphghost-6.12/tree/debug-2026-12-18
+  https://github.com/Dimerry/raphael-raphghost-6.12/releases/tag/crumb35-2026-12-18
+  (see `docs/progress/2026-12-18/PROGRESS-2026-12-18.md`)
 
 Current state: kernel builds (`6.12.96-RaphGhost-KSUN...`), but the ported
 kernel has **not booted successfully on device yet**; the device is recovered
